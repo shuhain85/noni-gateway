@@ -329,23 +329,58 @@ class Server(http.server.ThreadingHTTPServer):
         self.panel_page = page.replace(marker, '<div class="actions"><span class="preview-badge">Preview mode</span><form method="post" action="/logout"><button class="secondary" type="submit">Lock editing</button></form></div>')
         super().__init__(addr, Handler)
 
+    @staticmethod
+    def draft_overview(config, applied):
+        routes=config['routes']
+        if not routes:
+            return '<div class="empty-state">No saved domains yet.</div>'
+        def esc(value): return html.escape(str(value))
+        # Metadata reflects saved grouping only. Applied state is based on
+        # the exact route data in the last successful manifest, not health.
+        last=None if applied is None else {r['host']:r for r in applied}
+        def table(name, members):
+            rows=[]
+            for r in members:
+                host=r['host']
+                if last is None: state,cls='Unknown','pending'
+                elif host not in last: state,cls='Not applied','pending'
+                elif r==last[host]: state,cls='Matches last apply','matched'
+                else: state,cls='Pending changes','pending'
+                enabled='Enabled' if r['enabled'] else 'Disabled'
+                rows.append('<tr><td class="domain">'+esc(host)+'</td><td>'+esc(r['address'])+'</td><td>'+esc(r['http_port'])+' / '+esc(r['https_port'])+'</td><td>'+enabled+'</td><td><span class="route-status '+cls+'">'+state+'</span></td></tr>')
+            return ('<details class="overview-group" open><summary><strong>'+esc(name)+'</strong><span>'+str(len(members))+' routes</span></summary><div class="overview-table"><table><thead><tr><th scope="col">Domain</th><th scope="col">Destination</th><th scope="col">HTTP / TLS</th><th scope="col">Saved state</th><th scope="col">Test configuration</th></tr></thead><tbody>'+''.join(rows)+'</tbody></table></div></details>')
+        sections=[]; grouped=set()
+        for g in config.get('groups',[]):
+            hosts=set(g['hosts']);members=[r for r in routes if r['host'] in hosts]
+            grouped.update(hosts)
+            if members: sections.append(table(g['name'],members))
+        rest=[r for r in routes if r['host'] not in grouped]
+        if rest: sections.append(table('Ungrouped',rest))
+        return ''.join(sections)
+
     def overview(self):
-        try:
-            data, _ = self.store.get()
-            count = str(len(json.loads(data)['routes']))
-        except (OSError, ValueError):
-            count = 'Unavailable'
+        applied=None
         try:
             manifest = json.loads(self.active_path.read_text())
             rows = manifest['routes']
             applied_network='<p>Listener: '+html.escape(manifest.get('bind_ip','Unknown'))+' · Trusted subnet: '+html.escape(manifest.get('trusted_cidr','Unknown'))+'</p>'
             rendered = '<ul>' + ''.join('<li><strong>'+html.escape(r['host'])+'</strong> → '+html.escape(r['address'])+' · '+('Enabled' if r['enabled'] else 'Disabled')+'</li>' for r in rows) + '</ul>' if rows else '<p>No routes in last applied configuration.</p>'
             rendered=applied_network+rendered
+            applied=rows
         except FileNotFoundError:
             rendered = '<div class="empty-state">No test configuration applied yet.</div>'
-        except (OSError, ValueError, KeyError, TypeError):
+            applied=[]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             rendered = '<p>Last applied configuration unavailable.</p>'
-        return self.status_page.replace('<!--SAVED_COUNT-->',count).replace('<!--TEST_ROUTES-->',rendered)
+        try:
+            data, _ = self.store.get()
+            config=json.loads(data)
+            count=str(len(config['routes']))
+            draft=self.draft_overview(config,applied)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            count='Unavailable'
+            draft='<p>Saved domain details unavailable.</p>'
+        return self.status_page.replace('<!--SAVED_COUNT-->',count).replace('<!--DRAFT_ROUTES-->',draft).replace('<!--TEST_ROUTES-->',rendered)
 
 
 if __name__ == '__main__':

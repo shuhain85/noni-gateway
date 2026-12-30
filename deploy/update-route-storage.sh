@@ -9,12 +9,12 @@ app=/opt/noni-gateway-auth; unit=noni-gateway-auth.service
 getent passwd noni-gateway-auth >/dev/null
 systemctl is-active --quiet "$unit"
 tmp=$(mktemp -d); trap 'rm -rf -- "$tmp"' EXIT
-files=(server.py route_store.py status.html panel.html panel.js panel.css)
+files=(server.py route_store.py status.html login.css panel.html panel.js panel.css)
 for f in "${files[@]}"; do if [[ -f $app/$f ]]; then cp -p -- "$app/$f" "$tmp/$f"; fi; done
 cp -p -- "/etc/systemd/system/$unit" "$tmp/unit"
 rollback(){ set +e; for f in "${files[@]}"; do if [[ -f $tmp/$f ]]; then cp -p -- "$tmp/$f" "$app/$f"; else rm -f -- "$app/$f"; fi; done; cp -p -- "$tmp/unit" "/etc/systemd/system/$unit"; systemctl daemon-reload; systemctl restart "$unit"; echo 'Management update rolled back. Saved data was not removed.' >&2; }
 trap 'rollback' ERR
-install -o root -g root -m 0644 "$repo/auth/server.py" "$repo/auth/route_store.py" "$repo/auth/status.html" "$app/"
+install -o root -g root -m 0644 "$repo/auth/server.py" "$repo/auth/route_store.py" "$repo/auth/status.html" "$repo/auth/login.css" "$app/"
 install -o root -g root -m 0644 "$repo/web/index.html" "$app/panel.html"
 install -o root -g root -m 0644 "$repo/web/panel.js" "$repo/web/panel.css" "$app/"
 install -o root -g root -m 0644 "$repo/deploy/$unit" "/etc/systemd/system/$unit"

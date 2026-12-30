@@ -102,6 +102,22 @@ class AuthTests(unittest.TestCase):
         with patch.object(server,'socket',fake):
             self.assertEqual(self.req('POST','/api/apply-test',json.dumps({'password':'test-only-password','revision':headers['ETag']}),h)[0],200)
         self.assertEqual(json.loads(conn.sendall.call_args.args[0]),{'version':1,'routes':[r]})
+    def test_read_only_overview_displays_grouped_and_pending_domains(self):
+        r=dict(host='demo.example.test',address='10.0.0.5',http_port=80,https_port=443,enabled=True)
+        s=dict(r,host='second.example.test',enabled=False)
+        t=dict(r,host='third.example.test',http_port=8080)
+        data={'version':1,'routes':[r,s,t],'groups':[{'name':'Example <team>','hosts':[r['host'],s['host']]}]}
+        _,revision=self.s.store.get()
+        self.s.store.put_validated(json.dumps(data).encode(),revision)
+        self.s.active_path.write_text(json.dumps({'routes':[r,dict(t,http_port=80)],'bind_ip':'10.0.0.1','trusted_cidr':'10.0.0.0/24'}))
+        code,_,body=self.req('GET','/')
+        self.assertEqual(code,200)
+        for token in (b'Example &lt;team&gt;',b'demo.example.test',b'second.example.test',b'third.example.test',b'Ungrouped',b'Matches last apply',b'Not applied',b'Pending changes',b'Disabled'):
+            self.assertIn(token,body)
+        self.assertNotIn(b'Example <team>',body)
+        self.assertEqual(self.req('GET','/api/routes')[0],401)
+        self.assertNotIn(b'<!--DRAFT_ROUTES-->',body)
+
     def test_rate_limit(self):
         h={'Origin':'https://example.test:9080','Content-Type':'application/x-www-form-urlencoded'}
         for _ in range(8): self.assertEqual(self.req('POST','/login','username=admin&password=bad',h)[0],401)

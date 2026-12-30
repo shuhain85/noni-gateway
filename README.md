@@ -130,3 +130,8 @@ JSON exports/imports; it is stripped before Blood validation/rendering and
 before test activation. Moving a route between groups does not change its
 destination, enable state, port or hostname. Apply LAN test still requires
 the existing password.
+
+The trusted-LAN read-only overview lists saved domains by group, destination,
+ports and saved enable state. It also identifies whether each route matches
+the last successful test apply, has pending changes or has not been applied.
+It does not expose editing controls or assert live server health.
