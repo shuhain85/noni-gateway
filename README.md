@@ -82,13 +82,14 @@ For an existing branded-login installation, run `sudo bash deploy/update-route-s
 
 The existing production HAProxy and public forwarding are not managed by this
 checkpoint. Build the Blood CLI, then install a socket-activated apply worker
-with the gateway LAN address, trusted /24 (or narrower) and explicit approved
-backend addresses supplied at install time.
+with only the gateway LAN address and trusted LAN subnet (/24 through /30).
+Set and change private destination IPv4 addresses in the password-unlocked web
+panel; the installer does not need a backend address list.
 
 ```sh
 work=$(mktemp -d)
 blood build -o "$work/noni-gateway"
-sudo bash deploy/install-test-router.sh "$work/noni-gateway" LAN_IP LAN_CIDR BACKEND_IP [ADDITIONAL_BACKEND_IP]
+sudo bash deploy/install-test-router.sh "$work/noni-gateway" LAN_IP LAN_CIDR
 sudo bash deploy/update-route-storage.sh
 ```
 
@@ -98,7 +99,9 @@ isolated service on HTTP 18080 and HTTPS 18443, with trusted-source ACLs. It
 validates the candidate with HAProxy before replacing the last configuration
 and attempts rollback if startup or listener checks fail. Unknown domains are
 rejected. The status page shows the last applied configuration, not ongoing
-health. Test routes send actual traffic to approved backend addresses; use
+health. Test routes send actual traffic to administrator-selected private
+backend addresses (including other reachable private subnets); public IPs,
+the gateway itself, and the trusted subnet network/broadcast IPs are rejected. Use
 safe test requests. TLS passes through to the backend, and the upstream sees
 the gateway source IP. No certificates are issued by this router.
 

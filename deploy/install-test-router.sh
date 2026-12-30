@@ -2,7 +2,7 @@
 # Installs an isolated LAN test router. Never changes production HAProxy or NAT.
 set -euo pipefail
 umask 077
-[[ $EUID -eq 0 && $# -ge 4 && -f $1 ]] || { echo 'Usage: sudo bash deploy/install-test-router.sh BINARY LAN_IP LAN_CIDR BACKEND_IP [BACKEND_IP...]'; exit 2; }
+[[ $EUID -eq 0 && $# -eq 3 && -f $1 ]] || { echo 'Usage: sudo bash deploy/install-test-router.sh BINARY LAN_IP LAN_CIDR'; exit 2; }
 binary=$1; shift
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 getent group noni-gateway-auth >/dev/null
@@ -17,10 +17,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 - "$repo/router" "$@" > "$tmp/settings.json" <
 import json,sys,subprocess
 sys.path.insert(0,sys.argv[1])
 from apply import settings,local_addresses
-raw=dict(bind_ip=sys.argv[2],trusted_cidr=sys.argv[3],allowed_backends=sys.argv[4:])
-addr,net,allowed=settings(raw)
+raw=dict(bind_ip=sys.argv[2],trusted_cidr=sys.argv[3])
+addr,net=settings(raw)
 local=local_addresses()
-if addr not in local or local.intersection(allowed): raise SystemExit('Invalid local or upstream address.')
+if addr not in local: raise SystemExit('Configured LAN IP is not assigned locally.')
 if subprocess.check_output(['ss','-Hlt','( sport = :18080 or sport = :18443 )']).strip(): raise SystemExit('Test ports already occupied.')
 print(json.dumps(raw))
 PY

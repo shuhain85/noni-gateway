@@ -40,14 +40,12 @@ def ipv4(s):
     return a
 
 def settings(raw):
-    if set(raw)!= {'bind_ip','trusted_cidr','allowed_backends'}: raise Invalid('Invalid router settings.')
+    if type(raw) is not dict or set(raw)!= {'bind_ip','trusted_cidr'}: raise Invalid('Invalid router settings.')
     addr=ipv4(raw['bind_ip']); net=ipaddress.IPv4Network(raw['trusted_cidr'],strict=True)
-    if net.prefixlen<24 or addr not in net or not any(net.subnet_of(n) for n in PRIVATE): raise Invalid('Invalid trusted LAN.')
-    allowed={str(ipv4(a)) for a in raw['allowed_backends']}
-    if not allowed or str(addr) in allowed: raise Invalid('Invalid upstream allowlist.')
-    return str(addr),str(net),allowed
+    if not 24<=net.prefixlen<=30 or addr not in net or addr in (net.network_address,net.broadcast_address) or not any(net.subnet_of(n) for n in PRIVATE): raise Invalid('Invalid trusted LAN.')
+    return str(addr),str(net)
 
-def validate(data,allowed,local):
+def validate(data,local,net):
     if len(data)>LIMIT: raise Invalid('Configuration too large.')
     try: c=json.loads(data,object_pairs_hook=unique)
     except (ValueError,UnicodeError,RecursionError): raise Invalid('Invalid route JSON.') from None
@@ -59,8 +57,10 @@ def validate(data,allowed,local):
         if type(h) is not str or not 1<=len(h)<=253: raise Invalid('Invalid hostname.')
         core=h[2:] if h.startswith('*.') else h
         if len(core.split('.'))<2 or any(not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',x) for x in core.split('.')) or h in seen: raise Invalid('Invalid or duplicate hostname.')
-        seen.add(h); address=str(ipv4(r['address']))
-        if address not in allowed or address in local: raise Invalid('Upstream is not approved or points back to the gateway.')
+        seen.add(h); address=ipv4(r['address'])
+        # The password-confirmed route is the destination approval; no static IP list.
+        if str(address) in local: raise Invalid('Destination points back to the gateway.')
+        if address in (net.network_address,net.broadcast_address): raise Invalid('Destination must be a host address.')
         if type(r['enabled']) is not bool or any(type(r[p]) is not int or not 1<=r[p]<=65535 for p in ('http_port','https_port')): raise Invalid('Invalid port or enabled state.')
     return c
 
@@ -112,10 +112,10 @@ def active():
     return subprocess.run(['/usr/bin/systemctl','is-active','--quiet',SERVICE],timeout=5).returncode==0
 
 def apply(data):
-    addr,net,allowed=settings(json.loads(CONF.read_text()))
+    addr,net=settings(json.loads(CONF.read_text()))
     local=local_addresses()
     if addr not in local: raise Invalid('Configured LAN IP is not assigned locally.')
-    c=validate(data,allowed,local)
+    c=validate(data,local,ipaddress.IPv4Network(net))
     # Serialize concurrent socket activations. Root only manages this isolated instance.
     with (STATE/'apply.lock').open('a') as lock:
         try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
