@@ -37,7 +37,7 @@ changed=false
 rollback(){ set +e; if $changed; then install -o root -g noni-gateway-preview -m 0640 "$tmp/old.cfg" "$cfg"; systemctl restart "$proxy" || systemctl stop "$proxy"; fi; systemctl disable --now "$unit"; rm -f -- "/etc/systemd/system/$unit"; rm -rf -- "$app" "$authconf"; systemctl daemon-reload; userdel noni-gateway-auth; echo 'Login page upgrade failed; previous password-protected preview restored or stopped.' >&2; }
 trap 'rollback' ERR
 install -d -m 0755 "$app"; install -d -o root -g noni-gateway-auth -m 0750 "$authconf"
-install -m 0644 "$repo/auth/server.py" "$repo/auth/login.html" "$repo/auth/login.css" "$repo/auth/login.js" "$app/"
+install -m 0644 "$repo/auth/server.py" "$repo/auth/login.html" "$repo/auth/login.css" "$repo/auth/login.js" "$repo/auth/status.html" "$repo/auth/favicon.png" "$app/"
 install -m 0644 "$repo/web/index.html" "$app/panel.html"
 install -o root -g noni-gateway-auth -m 0640 "$tmp/password.hash" "$tmp/auth.env" "$authconf/"
 install -m 0644 "$repo/deploy/$unit" /etc/systemd/system/
@@ -58,11 +58,11 @@ systemctl restart "$proxy"
 url="https://$host"; status=000
 for attempt in {1..15}; do
     status=$(curl --noproxy '*' --cacert "$conf/lan-ca.crt" -s --max-time 2 -o /dev/null -w '%{http_code}' "$url/" || true)
-    [[ $status == 303 ]] && break; sleep 1
+    [[ $status == 200 ]] && break; sleep 1
 done
-[[ $status == 303 ]]
+[[ $status == 200 ]]
 curl --noproxy '*' --cacert "$conf/lan-ca.crt" -fsS --max-time 5 "$url/login" | grep -Fq 'NONI Gateway'
 [[ $(curl --noproxy '*' --cacert "$conf/lan-ca.crt" -s --max-time 5 -o /dev/null -w '%{http_code}' -H "Origin: $url" -H 'Content-Type: application/json' --data '{"version":1,"routes":[]}' "$url/api/preview") == 401 ]]
 trap - ERR
 echo "Login page ready: $url — use the existing admin password."
-echo 'Verified anonymous redirect, login page, and blocked anonymous API. Test sign-in and sign-out in browser.'
+echo 'Verified read-only overview, unlock page, and blocked anonymous API. Test unlock and lock editing in browser.'

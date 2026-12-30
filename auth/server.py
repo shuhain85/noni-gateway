@@ -23,7 +23,7 @@ PAGE = Path(__file__).resolve().parent
 SECURITY = {
     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
-    'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    'Content-Security-Policy': "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 }
 
 
@@ -127,12 +127,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == '/login':
             return self.redirect('/') if self.authenticated() else self.login_page()
+        if path == '/favicon.png':
+            return self.send(200, self.server.favicon, 'image/png')
         if path == '/login.css':
             return self.send(200, self.server.login_css, 'text/css; charset=utf-8')
         if path == '/login.js':
             return self.send(200, self.server.login_js, 'text/javascript; charset=utf-8')
         if not self.authenticated():
-            return self.redirect('/login') if path == '/' else self.send(401, 'Sign in required.')
+            return self.send(200, self.server.status_page, 'text/html; charset=utf-8') if path == '/' else self.send(401, 'Unlock editing first.')
         if path == '/':
             return self.send(200, self.server.panel_page, 'text/html; charset=utf-8')
         if path in ('/panel.css', '/panel.js', '/healthz'):
@@ -176,7 +178,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == '/logout':
             with LOCK:
                 SESSIONS.pop(self.token(), None)
-            return self.redirect('/login', f'{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0')
+            return self.redirect('/', f'{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0')
         if path != '/api/preview':
             return self.send(404, 'Not found.')
         if self.headers.get_content_type() != 'application/json':
@@ -211,13 +213,16 @@ class Server(http.server.ThreadingHTTPServer):
         if not re.fullmatch(r'\$6\$[./0-9A-Za-z$=]+', stored):
             raise ValueError('Unsupported password hash')
         self.host_name = host; self.password_hash = stored; self.backend_port = backend_port
+        self.status_page = (PAGE / 'status.html').read_text()
+        self.favicon = (PAGE / 'favicon.png').read_bytes()
         self.login_page = (PAGE / 'login.html').read_text()
         self.login_css = (PAGE / 'login.css').read_bytes()
         self.login_js = (PAGE / 'login.js').read_bytes()
         page = (PAGE / 'panel.html').read_text()
         marker = '<span class="preview-badge">Preview mode</span>'
         if page.count(marker) != 1: raise ValueError('Panel template changed')
-        self.panel_page = page.replace(marker, '<div class="actions"><span class="preview-badge">Preview mode</span><form method="post" action="/logout"><button class="secondary" type="submit">Sign out</button></form></div>')
+        page = page.replace('</head>', '<link rel="icon" type="image/png" href="/favicon.png"></head>').replace('<small>Domain routing</small>', '<small>v0.1.0-dev</small>').replace('<span class="mark">N</span>', '<img src="/favicon.png" class="mark" alt="">')
+        self.panel_page = page.replace(marker, '<div class="actions"><span class="preview-badge">Preview mode</span><form method="post" action="/logout"><button class="secondary" type="submit">Lock editing</button></form></div>')
         super().__init__(addr, Handler)
 
 

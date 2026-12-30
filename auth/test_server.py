@@ -6,7 +6,7 @@ class AuthTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         p = Path(self.tmp.name)
-        for name in ('login.html','login.css','login.js'):
+        for name in ('login.html','login.css','login.js','status.html','favicon.png'):
             (p/name).write_bytes((Path(__file__).parent/name).read_bytes())
         (p/'panel.html').write_text('<span class="preview-badge">Preview mode</span>')
         server.PAGE = p; server.SESSIONS.clear(); server.FAILURES.clear()
@@ -19,7 +19,7 @@ class AuthTests(unittest.TestCase):
         h={'Host':'example.test:9080'}; h.update(headers or {})
         c.request(method,path,body,headers=h); r=c.getresponse(); result=(r.status,dict(r.getheaders()),r.read()); c.close(); return result
     def test_login_logout(self):
-        self.assertEqual(self.req('GET','/')[0],303)
+        self.assertIn(b'Read-only status',self.req('GET','/')[2])
         self.assertEqual(self.req('GET','/login')[0],200)
         h={'Origin':'https://example.test:9080','Content-Type':'application/x-www-form-urlencoded'}
         self.assertEqual(self.req('POST','/login','username=admin&password=bad',h)[0],401)
@@ -28,7 +28,7 @@ class AuthTests(unittest.TestCase):
         h['Cookie']=cookie.split(';',1)[0]
         self.assertEqual(self.req('GET','/',headers=h)[0],200)
         self.assertEqual(self.req('POST','/logout','',h)[0],303)
-        self.assertEqual(self.req('GET','/',headers=h)[0],303)
+        self.assertIn(b'Read-only status',self.req('GET','/',headers=h)[2])
     def test_reject_cross_origin_and_unauthenticated(self):
         self.assertEqual(self.req('GET','/',headers={'Host':'bad.test'})[0],403)
         self.assertEqual(self.req('POST','/login','username=admin&password=test-only-password',{'Origin':'https://bad.test','Content-Type':'application/x-www-form-urlencoded'})[0],403)
