@@ -9,6 +9,44 @@ from pathlib import Path
 LIMIT = 256 * 1024
 EMPTY = b'{"version":1,"routes":[]}'
 
+def _unique(pairs):
+    result={}
+    for key,value in pairs:
+        if key in result: raise ValueError('Duplicate configuration field')
+        result[key]=value
+    return result
+
+def routing_payload(data):
+    """Validate optional presentation groups; never send metadata to Blood or HAProxy."""
+    raw=json.loads(data,object_pairs_hook=_unique)
+    if type(raw) is not dict or set(raw) not in ({'version','routes'},{'version','routes','groups'}):
+        raise ValueError('Invalid route configuration')
+    if 'groups' not in raw:
+        return data
+    routes=raw['routes']; groups=raw['groups']
+    if type(routes) is not list or type(groups) is not list or len(groups)>64:
+        raise ValueError('Invalid groups')
+    hosts=set()
+    for route in routes:
+        if type(route) is not dict or type(route.get('host')) is not str:
+            raise ValueError('Invalid route')
+        hosts.add(route['host'])
+    names=set(); members=set()
+    for group in groups:
+        if type(group) is not dict or set(group)!={'name','hosts'}:
+            raise ValueError('Invalid group')
+        name=group['name']; listed=group['hosts']
+        if type(name) is not str or not 1<=len(name)<=64 or name!=name.strip() or not name.isprintable() or name.lower() in names:
+            raise ValueError('Invalid or duplicate group name')
+        names.add(name.lower())
+        if type(listed) is not list or len(listed)>256:
+            raise ValueError('Invalid group membership')
+        for host in listed:
+            if type(host) is not str or host not in hosts or host in members:
+                raise ValueError('Unknown or repeated group member')
+            members.add(host)
+    return json.dumps({'version':raw['version'],'routes':routes},separators=(',',':')).encode()
+
 class Conflict(Exception): pass
 
 class RouteStore:

@@ -115,3 +115,18 @@ If a management request times out, check the overview and service before
 retrying. A failed rollback stops the test service. Real Debian/systemd/
 HAProxy integration tests are required before production use. Never forward
 test ports from the Internet.
+
+### Domain groups
+
+Unlock editing to create, rename and remove named groups, or select domains
+and move them to another group in one operation. Removing a group leaves its
+routes ungrouped. The optional Group by server action groups remaining
+ungrouped routes by destination IP, and adding a route inside a group
+prefills common destination settings when available.
+
+Existing ungrouped drafts are compatible and are not modified on upgrade.
+Group metadata is saved atomically alongside routes and included in web
+JSON exports/imports; it is stripped before Blood validation/rendering and
+before test activation. Moving a route between groups does not change its
+destination, enable state, port or hostname. Apply LAN test still requires
+the existing password.

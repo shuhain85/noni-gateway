@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
-from route_store import RouteStore, Conflict
+from route_store import RouteStore, Conflict, routing_payload
 
 COOKIE = '__Host-noni_session'
 IDLE = 30 * 60
@@ -158,6 +158,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(500, 'Stored route data is unavailable.')
         if path == '/panel.js':
             return self.send(200, self.server.panel_js, 'text/javascript; charset=utf-8')
+        if path == '/panel.css' and self.server.panel_css is not None:
+            return self.send(200,self.server.panel_css,'text/css; charset=utf-8')
         if path in ('/panel.css', '/healthz'):
             return self.forward('GET', path)
         return self.send(404, 'Not found.')
@@ -211,7 +213,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == '/api/routes':
             expected = self.headers.get_all('If-Match') or []
             if len(expected) != 1: return self.send(428, 'Route revision required.')
-            code, preview = self.backend('POST', '/api/preview', data)
+            try:
+                payload=routing_payload(data)
+            except (ValueError,UnicodeError,RecursionError):
+                return self.send(422,'Invalid route groups or configuration.')
+            code, preview = self.backend('POST', '/api/preview', payload)
             if code != 200: return self.send(code, preview)
             if not self.authenticated(): return self.send(401, 'Session expired.')
             try:
@@ -221,6 +227,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 return self.send(500, 'Could not save route data.')
             return self.send(200, data, 'application/json; charset=utf-8', {'ETag': revision})
+        if path=='/api/preview':
+            try: data=routing_payload(data)
+            except (ValueError,UnicodeError,RecursionError):
+                return self.send(422,'Invalid route groups or configuration.')
         return self.forward('POST', path, data)
 
     def apply_test(self, body, network=False):
@@ -251,6 +261,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 data, revision = self.server.store.get()
                 if revision != request['revision']:
                     return self.send(409, 'Saved routes changed. Reload before applying.')
+                data=routing_payload(data)
             # Only route data or network settings cross the root-owned socket; never credentials.
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
                 conn.settimeout(175)
@@ -305,6 +316,7 @@ class Server(http.server.ThreadingHTTPServer):
         self.active_path = Path(active_path)
         self.network_path = Path(network_path)
         self.panel_js = (PAGE / 'panel.js').read_bytes()
+        self.panel_css = (PAGE / 'panel.css').read_bytes() if (PAGE / 'panel.css').exists() else None
         self.status_page = (PAGE / 'status.html').read_text()
         self.favicon = (PAGE / 'favicon.png').read_bytes()
         self.login_page = (PAGE / 'login.html').read_text()

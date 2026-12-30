@@ -1,5 +1,5 @@
 import crypt, http.client, http.server, tempfile, threading, unittest, json, socket
-from route_store import RouteStore, Conflict
+from route_store import RouteStore, Conflict, routing_payload
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 import server
@@ -80,6 +80,28 @@ class AuthTests(unittest.TestCase):
             self.assertEqual(self.req('POST','/api/network',json.dumps(data),h)[0],200)
         payload=json.loads(conn.sendall.call_args.args[0])
         self.assertEqual(payload,{'network':{'bind_ip':'10.0.0.1','trusted_cidr':'10.0.0.0/25'},'revision':settings['revision']})
+    def test_grouped_route_save_preview_and_apply(self):
+        h={'Origin':'https://example.test:9080','Content-Type':'application/json'}
+        _, headers, _=self.req('POST','/login','username=admin&password=test-only-password',{'Origin':h['Origin'],'Content-Type':'application/x-www-form-urlencoded'})
+        h['Cookie']=headers['Set-Cookie'].split(';',1)[0]
+        _, revision=self.s.store.get(); h['If-Match']=revision
+        r=dict(host='example.test',address='10.0.0.5',http_port=80,https_port=443,enabled=True)
+        raw={'version':1,'routes':[r],'groups':[{'name':'Example','hosts':['example.test']}]}
+        data=json.dumps(raw)
+        with patch.object(server.Handler,'backend',return_value=(200,b'validated')) as backend:
+            code,headers,body=self.req('POST','/api/routes',data,h)
+            self.assertEqual(code,200);self.assertEqual(json.loads(body),raw)
+            self.assertEqual(json.loads(backend.call_args.args[2]),{'version':1,'routes':[r]})
+            self.assertEqual(self.req('POST','/api/preview',data,h)[0],200)
+            self.assertEqual(json.loads(backend.call_args.args[2]),{'version':1,'routes':[r]})
+            bad={**raw,'groups':[{'name':'Example','hosts':['missing.test']}]}
+            self.assertEqual(self.req('POST','/api/routes',json.dumps(bad),h)[0],422)
+        self.assertEqual(json.loads(self.req('GET','/api/routes',headers=h)[2]),raw)
+        fake=MagicMock();conn=fake.socket.return_value.__enter__.return_value
+        conn.recv.side_effect=[b'{"ok":true,"message":"applied"}',b'']
+        with patch.object(server,'socket',fake):
+            self.assertEqual(self.req('POST','/api/apply-test',json.dumps({'password':'test-only-password','revision':headers['ETag']}),h)[0],200)
+        self.assertEqual(json.loads(conn.sendall.call_args.args[0]),{'version':1,'routes':[r]})
     def test_rate_limit(self):
         h={'Origin':'https://example.test:9080','Content-Type':'application/x-www-form-urlencoded'}
         for _ in range(8): self.assertEqual(self.req('POST','/login','username=admin&password=bad',h)[0],401)
