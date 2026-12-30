@@ -80,32 +80,38 @@ For an existing branded-login installation, run `sudo bash deploy/update-route-s
 
 ### LAN test router (development only)
 
-The existing production HAProxy and public forwarding are not managed by this
-checkpoint. Build the Blood CLI, then install a socket-activated apply worker
-with only the gateway LAN address and trusted LAN subnet (/24 through /30).
-Set and change private destination IPv4 addresses in the password-unlocked web
-panel; the installer does not need a backend address list.
+After the existing LAN management panel and password have been installed, run
+as your normal development user:
 
 ```sh
-work=$(mktemp -d)
-blood build -o "$work/noni-gateway"
-sudo bash deploy/install-test-router.sh "$work/noni-gateway" LAN_IP LAN_CIDR
-sudo bash deploy/update-route-storage.sh
+git pull --ff-only
+bash deploy/setup-test-router.sh
 ```
 
-Use the existing HTTPS management panel, unlock editing, save routes, then
-choose **Apply LAN test** and confirm the admin password. This starts the
-isolated service on HTTP 18080 and HTTPS 18443, with trusted-source ACLs. It
-validates the candidate with HAProxy before replacing the last configuration
-and attempts rollback if startup or listener checks fail. Unknown domains are
-rejected. The status page shows the last applied configuration, not ongoing
-health. Test routes send actual traffic to administrator-selected private
-backend addresses (including other reachable private subnets); public IPs,
-the gateway itself, and the trusted subnet network/broadcast IPs are rejected. Use
-safe test requests. TLS passes through to the backend, and the upstream sees
-the gateway source IP. No certificates are issued by this router.
+No IP arguments are required. The installer uses the existing management IP
+to identify the local interface, detects its subnet, and defaults to at most
+a /24 if the connected network is larger. It refuses an unassigned management
+address or occupied test ports, and does not change production HAProxy or NAT.
 
-If the management request times out, check the overview and service status
-before retrying. An unsuccessful rollback stops the test service. This
-checkpoint requires real Debian/systemd/HAProxy integration testing before
-production use. Never forward these test ports from the Internet.
+Unlock editing in the existing HTTPS management panel. **Network Settings**
+shows the detected test router bind IP and trusted subnet; use the existing
+admin password to save edits. The IP must already belong to a private local
+interface and the trusted CIDR must be within that interface's subnet.
+Saving does not change traffic. The operating system IP, management IP and
+management TLS certificate are not modified by these settings.
+Destination IPs are configured in individual domain routes.
+
+Click **Apply LAN test** and confirm the admin password to activate the
+saved routes and latest saved network settings. This starts an isolated
+service on HTTP 18080 and HTTPS 18443 with trusted-source ACLs. It validates
+the candidate with HAProxy before restarting and attempts rollback if
+startup or listener checks fail. Unknown domains are rejected. The status
+page shows last applied mappings and listener settings, not ongoing health.
+Test routes send real requests to administrator-selected private backend
+addresses; public IPs and the gateway itself are rejected. TLS passes through
+to the backend; it sees the gateway source IP. No certificates are issued.
+
+If a management request times out, check the overview and service before
+retrying. A failed rollback stops the test service. Real Debian/systemd/
+HAProxy integration tests are required before production use. Never forward
+test ports from the Internet.

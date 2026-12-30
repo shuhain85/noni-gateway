@@ -1,6 +1,7 @@
 """LAN preview authentication boundary; no Blood cryptography or live apply."""
 import crypt
 import hmac
+import hashlib
 import html
 import socket
 import json
@@ -141,6 +142,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, self.server.overview(), 'text/html; charset=utf-8') if path == '/' else self.send(401, 'Unlock editing first.')
         if path == '/':
             return self.send(200, self.server.panel_page, 'text/html; charset=utf-8')
+        if path == '/api/network':
+            try:
+                cfg=self.server.network_path.read_bytes()
+                raw=json.loads(cfg)
+                raw['revision']=hashlib.sha256(cfg).hexdigest()
+                return self.send(200,json.dumps(raw),'application/json; charset=utf-8')
+            except (OSError,ValueError,TypeError):
+                return self.send(503,'Network settings unavailable.')
         if path == '/api/routes':
             try:
                 data, revision = self.server.store.get()
@@ -191,14 +200,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with LOCK:
                 SESSIONS.pop(self.token(), None)
             return self.redirect('/', f'{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0')
-        if path not in ('/api/preview', '/api/routes', '/api/apply-test'):
+        if path not in ('/api/preview', '/api/routes', '/api/apply-test', '/api/network'):
             return self.send(404, 'Not found.')
         if self.headers.get_content_type() != 'application/json':
             return self.send(415, 'JSON required.')
-        data = self.read_body(4096 if path == '/api/apply-test' else LIMIT)
+        data = self.read_body(4096 if path in ('/api/apply-test','/api/network') else LIMIT)
         if data is None: return
-        if path == '/api/apply-test':
-            return self.apply_test(data)
+        if path in ('/api/apply-test','/api/network'):
+            return self.apply_test(data,network=(path=='/api/network'))
         if path == '/api/routes':
             expected = self.headers.get_all('If-Match') or []
             if len(expected) != 1: return self.send(428, 'Route revision required.')
@@ -214,10 +223,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, data, 'application/json; charset=utf-8', {'ETag': revision})
         return self.forward('POST', path, data)
 
-    def apply_test(self, body):
+    def apply_test(self, body, network=False):
         try:
             request = json.loads(body)
-            if not isinstance(request, dict) or set(request) != {'password', 'revision'} or not all(isinstance(v, str) for v in request.values()):
+            fields={'password','revision','bind_ip','trusted_cidr'} if network else {'password','revision'}
+            if not isinstance(request, dict) or set(request) != fields or not all(isinstance(v, str) for v in request.values()):
                 raise ValueError()
         except (ValueError, UnicodeError, RecursionError):
             return self.send(400, 'Invalid apply request.')
@@ -235,10 +245,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if outcome == 403: return self.send(403, 'Incorrect password.')
         if not self.authenticated(): return self.send(401, 'Session expired.')
         try:
-            data, revision = self.server.store.get()
-            if revision != request['revision']:
-                return self.send(409, 'Saved routes changed. Reload before applying.')
-            # Only validated route data crosses the root-owned socket; never credentials.
+            if network:
+                data=json.dumps({'network':{'bind_ip':request['bind_ip'],'trusted_cidr':request['trusted_cidr']},'revision':request['revision']}).encode()
+            else:
+                data, revision = self.server.store.get()
+                if revision != request['revision']:
+                    return self.send(409, 'Saved routes changed. Reload before applying.')
+            # Only route data or network settings cross the root-owned socket; never credentials.
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
                 conn.settimeout(175)
                 conn.connect(str(self.server.apply_socket))
@@ -283,13 +296,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
-    def __init__(self, addr, host, stored, backend_port=9080, state_dir='/var/lib/noni-gateway-auth', apply_socket='/run/noni-gateway-router.sock', active_path='/var/lib/noni-gateway-router-status/active.json'):
+    def __init__(self, addr, host, stored, backend_port=9080, state_dir='/var/lib/noni-gateway-auth', apply_socket='/run/noni-gateway-router.sock', active_path='/var/lib/noni-gateway-router-status/active.json', network_path='/etc/noni-gateway-router/settings.json'):
         if not re.fullmatch(r'\$6\$[./0-9A-Za-z$=]+', stored):
             raise ValueError('Unsupported password hash')
         self.host_name = host; self.password_hash = stored; self.backend_port = backend_port
         self.store = RouteStore(state_dir)
         self.apply_socket = Path(apply_socket)
         self.active_path = Path(active_path)
+        self.network_path = Path(network_path)
         self.panel_js = (PAGE / 'panel.js').read_bytes()
         self.status_page = (PAGE / 'status.html').read_text()
         self.favicon = (PAGE / 'favicon.png').read_bytes()
@@ -312,7 +326,9 @@ class Server(http.server.ThreadingHTTPServer):
         try:
             manifest = json.loads(self.active_path.read_text())
             rows = manifest['routes']
+            applied_network='<p>Listener: '+html.escape(manifest.get('bind_ip','Unknown'))+' · Trusted subnet: '+html.escape(manifest.get('trusted_cidr','Unknown'))+'</p>'
             rendered = '<ul>' + ''.join('<li><strong>'+html.escape(r['host'])+'</strong> → '+html.escape(r['address'])+' · '+('Enabled' if r['enabled'] else 'Disabled')+'</li>' for r in rows) + '</ul>' if rows else '<p>No routes in last applied configuration.</p>'
+            rendered=applied_network+rendered
         except FileNotFoundError:
             rendered = '<div class="empty-state">No test configuration applied yet.</div>'
         except (OSError, ValueError, KeyError, TypeError):

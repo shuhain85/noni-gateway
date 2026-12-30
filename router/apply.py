@@ -1,4 +1,4 @@
-"""Root socket worker: accepts route JSON ONLY; manages a separate LAN test HAProxy."""
+"""Root socket worker: accepts validated route and network settings JSON; manages a separate LAN test HAProxy."""
 import fcntl
 import grp
 import hashlib
@@ -41,8 +41,11 @@ def ipv4(s):
 
 def settings(raw):
     if type(raw) is not dict or set(raw)!= {'bind_ip','trusted_cidr'}: raise Invalid('Invalid router settings.')
-    addr=ipv4(raw['bind_ip']); net=ipaddress.IPv4Network(raw['trusted_cidr'],strict=True)
-    if not 24<=net.prefixlen<=30 or addr not in net or addr in (net.network_address,net.broadcast_address) or not any(net.subnet_of(n) for n in PRIVATE): raise Invalid('Invalid trusted LAN.')
+    addr=ipv4(raw['bind_ip'])
+    if type(raw['trusted_cidr']) is not str or '/' not in raw['trusted_cidr']: raise Invalid('Enter a subnet in CIDR format.')
+    try: net=ipaddress.IPv4Network(raw['trusted_cidr'],strict=True)
+    except ValueError: raise Invalid('Invalid subnet in CIDR format.') from None
+    if not 8<=net.prefixlen<=30 or addr not in net or addr in (net.network_address,net.broadcast_address) or not any(net.subnet_of(n) for n in PRIVATE): raise Invalid('Invalid trusted LAN.')
     return str(addr),str(net)
 
 def validate(data,local,net):
@@ -89,9 +92,48 @@ def atomic(path,data,group,mode=0o640):
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
 
-def local_addresses():
+def interfaces():
     nodes=json.loads(command(['/usr/sbin/ip','-j','-4','addr','show']).stdout)
-    return {x['local'] for n in nodes for x in n.get('addr_info',[]) if 'local' in x}
+    return {x['local']: ipaddress.IPv4Interface(f"{x['local']}/{x['prefixlen']}").network
+            for n in nodes for x in n.get('addr_info',[]) if 'local' in x and 'prefixlen' in x}
+
+def local_addresses():
+    return set(interfaces())
+
+def validate_binding(raw, assigned):
+    addr,net=settings(raw)
+    if addr not in assigned: raise Invalid('Gateway IP must already be assigned to a local interface.')
+    if not ipaddress.IPv4Network(net).subnet_of(assigned[addr]):
+        raise Invalid('Trusted subnet must be within the gateway interface subnet.')
+    return addr,net
+
+def detect_settings(management_host, assigned):
+    # The existing management address identifies the intended LAN on multi-NIC hosts.
+    addr=management_host.removesuffix(':9080')
+    if addr not in assigned: raise Invalid('Management LAN address is not assigned; check existing setup.')
+    # Default to at most a /24 even on a larger interface; settings can explicitly expand it.
+    connected=assigned[addr]
+    net=connected if connected.prefixlen>=24 else ipaddress.IPv4Interface(f'{addr}/24').network
+    raw={'bind_ip':addr,'trusted_cidr':str(net)}
+    validate_binding(raw,assigned)
+    return raw
+
+def network_revision(data):
+    return hashlib.sha256(data).hexdigest()
+
+def save_network(request):
+    if set(request)!= {'network','revision'} or type(request['revision']) is not str:
+        raise Invalid('Invalid network settings request.')
+    raw=request['network']
+    addr,net=validate_binding(raw,interfaces())
+    with (STATE/'apply.lock').open('a') as lock:
+        try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError: raise Invalid('Another configuration is being applied.') from None
+        if network_revision(CONF.read_bytes())!=request['revision']:
+            raise Invalid('Network settings changed. Reload before saving.')
+        atomic(CONF,json.dumps({'bind_ip':addr,'trusted_cidr':net}).encode(),'noni-gateway-auth')
+    return {'ok':True,'message':'Network settings saved. Apply LAN test to activate them.'}
+
 
 def health(addr):
     # Verify both test listeners and that a random, unregistered HTTP hostname is rejected.
@@ -112,14 +154,13 @@ def active():
     return subprocess.run(['/usr/bin/systemctl','is-active','--quiet',SERVICE],timeout=5).returncode==0
 
 def apply(data):
-    addr,net=settings(json.loads(CONF.read_text()))
-    local=local_addresses()
-    if addr not in local: raise Invalid('Configured LAN IP is not assigned locally.')
-    c=validate(data,local,ipaddress.IPv4Network(net))
     # Serialize concurrent socket activations. Root only manages this isolated instance.
     with (STATE/'apply.lock').open('a') as lock:
         try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError: raise Invalid('Another configuration is being applied.') from None
+        assigned=interfaces()
+        addr,net=validate_binding(json.loads(CONF.read_text()),assigned)
+        c=validate(data,set(assigned),ipaddress.IPv4Network(net))
         with tempfile.TemporaryDirectory(dir=STATE) as temp:
             t=Path(temp);os.chown(t,0,grp.getgrnam('noni-gateway-route').gr_gid);os.chmod(t,0o750)
             source=t/'routes.json';atomic(source,data,'noni-gateway-route')
@@ -130,12 +171,13 @@ def apply(data):
             cfg=STATE/'active.cfg';old=cfg.read_bytes() if cfg.exists() else None
             old_status=STATUS.read_bytes() if STATUS.exists() else None
             was_running=active()
+            old_addr=json.loads(old_status)['bind_ip'] if old_status is not None else None
             if old is not None: atomic(STATE/'previous.cfg',old,'noni-gateway-route')
             try:
                 atomic(cfg,candidate,'noni-gateway-route')
                 command(['/usr/bin/systemctl','restart',SERVICE],timeout=20)
                 health(addr)
-                manifest={'mode':'lan-test','revision':'"'+hashlib.sha256(data).hexdigest()+'"','routes':c['routes'],'applied_at':int(time.time())}
+                manifest={'mode':'lan-test','revision':'"'+hashlib.sha256(data).hexdigest()+'"','routes':c['routes'],'bind_ip':addr,'trusted_cidr':net,'applied_at':int(time.time())}
                 atomic(STATUS,json.dumps(manifest).encode(),'noni-gateway-auth')
                 command(['/usr/bin/systemctl','enable',SERVICE],timeout=10)
             except Exception:
@@ -147,7 +189,7 @@ def apply(data):
                     if old_status is None: STATUS.unlink(missing_ok=True)
                     else: atomic(STATUS,old_status,'noni-gateway-auth')
                     if was_running and old is not None:
-                        command(['/usr/bin/systemctl','restart',SERVICE],timeout=20);health(addr)
+                        command(['/usr/bin/systemctl','restart',SERVICE],timeout=20);health(old_addr)
                     elif old is None:
                         command(['/usr/bin/systemctl','disable',SERVICE],timeout=10)
                 except Exception:
@@ -156,8 +198,16 @@ def apply(data):
                 raise Invalid('Apply failed. Previous test configuration restored.') from None
     return {'ok':True,'message':'Test configuration applied. Public ports and routers unchanged.'}
 
+def dispatch(data):
+    if len(data)>LIMIT: raise Invalid('Configuration too large.')
+    try: request=json.loads(data,object_pairs_hook=unique)
+    except (ValueError,UnicodeError,RecursionError): raise Invalid('Invalid JSON request.') from None
+    if type(request) is dict and 'network' in request:
+        return save_network(request)
+    return apply(data)
+
 if __name__=='__main__':
-    try: result=apply(sys.stdin.buffer.read(LIMIT+1))
+    try: result=dispatch(sys.stdin.buffer.read(LIMIT+1))
     except Invalid as e: result={'ok':False,'message':str(e)}
     except Exception: result={'ok':False,'message':'Test router preflight failed. Check the gateway journal.'}
     print(json.dumps(result),flush=True)

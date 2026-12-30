@@ -1,11 +1,11 @@
 'use strict';
 const el = id => document.getElementById(id);
-let routes=[], revision='', editing=null, preview='', busy=true;
+let routes=[], revision='', editing=null, preview='', busy=true, networkRevision='', networkBusy=false;
 function status(message,error=false){el('status').textContent=message;el('status').classList.toggle('error',error);}
 function invalidate(){preview='';el('output').textContent='No preview generated for current saved routes.';el('download').disabled=true;}
 function cell(row,value,cls=''){const td=document.createElement('td');td.textContent=value;if(cls)td.className=cls;row.append(td);return td;}
 function action(label,handler){const b=document.createElement('button');b.type='button';b.className='secondary';b.textContent=label;b.disabled=busy;b.addEventListener('click',handler);return b;}
-function draw(){const tbody=el('rows');tbody.replaceChildren();routes.forEach((r,i)=>{const row=document.createElement('tr');cell(row,r.host,'host');cell(row,r.address);cell(row,`${r.http_port} / ${r.https_port}`);const state=cell(row,'');const badge=document.createElement('span');badge.className='state'+(r.enabled?'':' off');badge.textContent=r.enabled?'Enabled':'Disabled';state.append(badge);const buttons=cell(row,'');buttons.append(action('Edit',()=>openEditor(i)),action(r.enabled?'Disable':'Enable',()=>commit(routes.map((x,j)=>i===j?{...x,enabled:!x.enabled}:x))),action('Remove',()=>{if(confirm(`Remove ${r.host} from saved draft?`))commit(routes.filter((_,j)=>j!==i));}));tbody.append(row);});el('empty').hidden=routes.length>0;el('total').textContent=routes.length;el('enabled').textContent=routes.filter(r=>r.enabled).length;el('disabled').textContent=routes.filter(r=>!r.enabled).length;el('count-label').textContent=`${routes.length} route${routes.length===1?'':'s'}`;for(const id of ['add','empty-add','import','export','generate','apply-test'])el(id).disabled=busy;el('route-form').querySelector('[type=submit]').disabled=busy;}
+function draw(){const tbody=el('rows');tbody.replaceChildren();routes.forEach((r,i)=>{const row=document.createElement('tr');cell(row,r.host,'host');cell(row,r.address);cell(row,`${r.http_port} / ${r.https_port}`);const state=cell(row,'');const badge=document.createElement('span');badge.className='state'+(r.enabled?'':' off');badge.textContent=r.enabled?'Enabled':'Disabled';state.append(badge);const buttons=cell(row,'');buttons.append(action('Edit',()=>openEditor(i)),action(r.enabled?'Disable':'Enable',()=>commit(routes.map((x,j)=>i===j?{...x,enabled:!x.enabled}:x))),action('Remove',()=>{if(confirm(`Remove ${r.host} from saved draft?`))commit(routes.filter((_,j)=>j!==i));}));tbody.append(row);});el('empty').hidden=routes.length>0;el('total').textContent=routes.length;el('enabled').textContent=routes.filter(r=>r.enabled).length;el('disabled').textContent=routes.filter(r=>!r.enabled).length;el('count-label').textContent=`${routes.length} route${routes.length===1?'':'s'}`;for(const id of ['add','empty-add','import','export','generate','apply-test'])el(id).disabled=busy;el('route-form').querySelector('[type=submit]').disabled=busy;if(el('network-save'))el('network-save').disabled=busy||networkBusy||!networkRevision;}
 function openEditor(i=null){if(busy)return;editing=i;const r=i===null?{host:'',address:'',http_port:80,https_port:443,enabled:true}:routes[i];el('form-title').textContent=i===null?'Add route':'Edit route';el('host').value=r.host;el('address').value=r.address;el('http').value=r.http_port;el('https').value=r.https_port;el('route-enabled').checked=r.enabled;el('editor').hidden=false;el('host').focus();}
 function closeEditor(){editing=null;el('editor').hidden=true;}
 function validHost(host){const core=host.startsWith('*.')?host.slice(2):host;return host.length<=253&&core.split('.').length>=2&&core.split('.').every(x=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(x));}
@@ -28,4 +28,33 @@ if(el('apply-form')){
 el('show-apply-password').onchange=()=>{el('apply-password').type=el('show-apply-password').checked?'text':'password';};
 el('apply-form').onsubmit=async e=>{e.preventDefault();if(busy)return;const password=el('apply-password').value;el('apply-password').value='';el('show-apply-password').checked=false;el('apply-password').type='password';if(!confirm('Apply the saved routes to LAN test ports only?'))return;busy=true;draw();status('Validating and starting the LAN test router…');try{const res=await checked(await fetch('/api/apply-test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password,revision})}));status(await res.text());}catch(e){status(e.message+' — Check the last applied overview before retrying.',true);}finally{busy=false;draw();}};
 }
-load();
+async function loadNetwork(){
+  if(!el('network-form'))return;
+  networkBusy=true;networkRevision='';draw();
+  el('network-status').textContent='Loading network settings…';
+  try{
+    const res=await checked(await fetch('/api/network'));
+    const data=await res.json();
+    if(!validIp(data.bind_ip)||typeof data.trusted_cidr!=='string'||!data.revision)throw Error('Invalid settings response.');
+    el('bind-ip').value=data.bind_ip;el('trusted-cidr').value=data.trusted_cidr;networkRevision=data.revision;
+    el('network-status').textContent='Saved settings loaded.';
+  }catch(e){el('network-status').textContent=e.message;}
+  finally{networkBusy=false;draw();}
+}
+if(el('network-form')){
+  el('network-reload').onclick=()=>{if(!networkBusy&&!busy)loadNetwork();};
+  el('show-network-password').onchange=()=>{el('network-password').type=el('show-network-password').checked?'text':'password';};
+  el('network-form').onsubmit=async e=>{
+    e.preventDefault();if(busy||networkBusy||!networkRevision)return;
+    const bind_ip=el('bind-ip').value.trim(),trusted_cidr=el('trusted-cidr').value.trim(),password=el('network-password').value;
+    el('network-password').value='';el('show-network-password').checked=false;el('network-password').type='password';
+    if(!validIp(bind_ip)||!/^([0-9.]+)\/[0-9]{1,2}$/.test(trusted_cidr)){el('network-status').textContent='Enter a private IPv4 and subnet in CIDR format.';return;}
+    busy=true;networkBusy=true;draw();
+    try{
+      const res=await checked(await fetch('/api/network',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({bind_ip,trusted_cidr,password,revision:networkRevision})}));
+      const message=await res.text();await loadNetwork();el('network-status').textContent=message;
+    }catch(e){el('network-status').textContent=e.message;}
+    finally{busy=false;networkBusy=false;draw();}
+  };
+}
+load();loadNetwork();

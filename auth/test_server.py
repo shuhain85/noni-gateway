@@ -13,7 +13,7 @@ class AuthTests(unittest.TestCase):
         (p/'panel.js').write_text('')
         (p/'panel.html').write_text('<span class="preview-badge">Preview mode</span>')
         server.PAGE = p; server.SESSIONS.clear(); server.FAILURES.clear()
-        self.s = server.Server(('127.0.0.1',0),'example.test:9080',crypt.crypt('test-only-password',crypt.mksalt(crypt.METHOD_SHA512)),state_dir=p, apply_socket=p/"apply.sock", active_path=p/"active.json")
+        self.s = server.Server(('127.0.0.1',0),'example.test:9080',crypt.crypt('test-only-password',crypt.mksalt(crypt.METHOD_SHA512)),state_dir=p, apply_socket=p/"apply.sock", active_path=p/"active.json", network_path=p/"settings.json")
         self.t = threading.Thread(target=self.s.serve_forever,daemon=True); self.t.start()
     def tearDown(self):
         self.s.shutdown(); self.s.server_close(); self.t.join(); self.tmp.cleanup()
@@ -58,6 +58,28 @@ class AuthTests(unittest.TestCase):
         conn.connect.assert_called_once_with(str(self.s.apply_socket))
         conn.sendall.assert_called_once_with(data)
         conn.shutdown.assert_called_once_with(fake.SHUT_WR)
+    def test_web_network_settings_require_existing_password(self):
+        raw={'bind_ip':'10.0.0.1','trusted_cidr':'10.0.0.0/24'}
+        self.s.network_path.write_text(json.dumps(raw))
+        h={'Origin':'https://example.test:9080','Content-Type':'application/json'}
+        self.assertEqual(self.req('GET','/api/network')[0],401)
+        self.assertEqual(self.req('POST','/api/network','{}',h)[0],401)
+        _, headers, _=self.req('POST','/login','username=admin&password=test-only-password',{'Origin':h['Origin'],'Content-Type':'application/x-www-form-urlencoded'})
+        h['Cookie']=headers['Set-Cookie'].split(';',1)[0]
+        code,_,body=self.req('GET','/api/network',headers=h)
+        self.assertEqual(code,200)
+        settings=json.loads(body)
+        self.assertEqual(settings['bind_ip'],raw['bind_ip'])
+        data={**settings,'trusted_cidr':'10.0.0.0/25','password':'wrong'}
+        self.assertEqual(self.req('POST','/api/network',json.dumps(data),h)[0],403)
+        fake=MagicMock()
+        conn=fake.socket.return_value.__enter__.return_value
+        conn.recv.side_effect=[b'{"ok":true,"message":"saved"}',b'']
+        data['password']='test-only-password'
+        with patch.object(server,'socket',fake):
+            self.assertEqual(self.req('POST','/api/network',json.dumps(data),h)[0],200)
+        payload=json.loads(conn.sendall.call_args.args[0])
+        self.assertEqual(payload,{'network':{'bind_ip':'10.0.0.1','trusted_cidr':'10.0.0.0/25'},'revision':settings['revision']})
     def test_rate_limit(self):
         h={'Origin':'https://example.test:9080','Content-Type':'application/x-www-form-urlencoded'}
         for _ in range(8): self.assertEqual(self.req('POST','/login','username=admin&password=bad',h)[0],401)

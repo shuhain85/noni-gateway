@@ -1,7 +1,11 @@
 import json
 import ipaddress
 import unittest
-from apply import validate, cfg_for_lan, settings, Invalid
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+import apply as worker
+from apply import validate, cfg_for_lan, settings, Invalid, detect_settings, validate_binding
 
 class RouterTests(unittest.TestCase):
     def setUp(self):
@@ -34,3 +38,29 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(settings(dict(bind_ip='10.0.0.1',trusted_cidr='10.0.0.0/24')),('10.0.0.1','10.0.0.0/24'))
         with self.assertRaises(Invalid): settings(dict(bind_ip='10.0.0.1',trusted_cidr='10.0.1.0/24'))
         with self.assertRaises(Invalid): settings(dict(bind_ip='10.0.0.1',trusted_cidr='10.0.0.0/24',allowed_backends=[]))
+
+    def test_detect_existing_management_interface(self):
+        assigned={'10.0.0.1':self.net,'192.168.50.2':ipaddress.IPv4Network('192.168.50.0/24')}
+        self.assertEqual(detect_settings('10.0.0.1:9080',assigned),{'bind_ip':'10.0.0.1','trusted_cidr':'10.0.0.0/24'})
+        self.assertEqual(detect_settings('10.2.3.4:9080',{'10.2.3.4':ipaddress.IPv4Network('10.2.0.0/16')})['trusted_cidr'],'10.2.3.0/24')
+        with self.assertRaises(Invalid): detect_settings('10.0.0.2:9080',assigned)
+
+    def test_network_binding(self):
+        assigned={'10.0.0.1':self.net}
+        self.assertEqual(validate_binding(dict(bind_ip='10.0.0.1',trusted_cidr='10.0.0.0/25'),assigned),('10.0.0.1','10.0.0.0/25'))
+        for raw in (dict(bind_ip='10.0.0.2',trusted_cidr='10.0.0.0/24'),dict(bind_ip='10.0.0.1',trusted_cidr='10.0.0.0/16'),dict(bind_ip='10.0.0.1',trusted_cidr='0.0.0.0/0')):
+            with self.assertRaises(Invalid): validate_binding(raw,assigned)
+
+    def test_save_network_revision_and_no_service_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state=Path(folder); conf=state/'settings.json'
+            conf.write_text('{"bind_ip":"10.0.0.1","trusted_cidr":"10.0.0.0/24"}')
+            revision=worker.network_revision(conf.read_bytes())
+            def atomic(path,data,group): path.write_bytes(data)
+            request={'network':{'bind_ip':'10.0.0.1','trusted_cidr':'10.0.0.0/25'},'revision':revision}
+            with patch.object(worker,'STATE',state),patch.object(worker,'CONF',conf),patch.object(worker,'interfaces',return_value={'10.0.0.1':self.net}),patch.object(worker,'atomic',side_effect=atomic),patch.object(worker,'command') as cmd:
+                result=worker.dispatch(json.dumps(request).encode())
+                self.assertTrue(result['ok'])
+                self.assertEqual(json.loads(conf.read_text()),request['network'])
+                with self.assertRaises(Invalid): worker.dispatch(json.dumps(request).encode())
+                cmd.assert_not_called()
