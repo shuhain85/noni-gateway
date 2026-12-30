@@ -2,7 +2,7 @@
 
 Self-hosted domain routing management for Debian 12 / Proxmox LXC. Blood is the control plane; HAProxy remains the traffic engine. No database or container engine is planned for v0.1.0.
 
-**Development checkpoint, not ready for deployment.** The first route validator passed five tests, compiler checking and lint on Debian 12 with Blood 0.0.28. This next checkpoint adds read-only JSON and HAProxy preview generation; its new code must still pass compiler and HAProxy validation. It does not apply any changes.
+**Development checkpoint, not ready for deployment.** The route validator and preview generator passed nine tests, compiler checking, lint, native build and HAProxy syntax validation on Debian 12 with Blood 0.0.28. The browser management preview is the next unverified checkpoint. Nothing applies routing changes.
 
 ## Verify on the development machine
 
@@ -30,3 +30,26 @@ haproxy -c -f "$work/preview.cfg"
 The preview binds only to loopback test ports 18080 and 18443, routes HTTP by Host and TLS by SNI, and denies unrecognized hosts. Do **not** start or reload HAProxy with this configuration. No files under `/etc` are modified. This preview does not yet check whether a private destination is actually the gateway itself; independent destination validation is mandatory before live apply. See [HAProxy 2.6 configuration manual](https://docs.haproxy.org/2.6/configuration.html).
 
 See [development plan](docs/PLAN.md). Never commit operational routes, actual addresses, passwords, private keys, backups or logs.
+
+## Browser management preview (next checkpoint)
+
+The panel edits a browser-memory draft, imports/exports JSON locally, and sends it to the Blood backend for configuration preview. It has no live apply, persistence, credentials, or admin operations. It listens on loopback only; keep it behind SSH and do not expose it publicly. The upstream Blood HTTP package uses early unaudited components; no TLS or crypto is used by this preview.
+
+From the repository as an unprivileged user:
+
+```sh
+blood pkg lock
+blood check
+blood test
+blood lint
+blood build noni_gateway.panel.main -o /tmp/noni-gateway-panel
+/tmp/noni-gateway-panel
+```
+
+Keep the repository as working directory so the panel can read its static assets. From your workstation create an SSH local forward (replace `GATEWAY_IP` with your gateway LAN address):
+
+```sh
+ssh -N -L 9080:127.0.0.1:9080 noniadmin@GATEWAY_IP
+```
+
+Open `http://127.0.0.1:9080`. Do not add a router port mapping for the panel. Stop the preview with Ctrl+C. No service is installed. The previous route validation checkpoint passed nine unit tests, lint, compilation and HAProxy syntax validation on the development machine. The new HTTP dependency and browser panel still require local compilation and browser testing.
