@@ -46,7 +46,9 @@ priv fn host_regex(host: str, http: bool) -> str {
     let pattern = "^"
     if host.starts_with("*.") {
         pattern.push("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.]")
-        pattern.push(host[2..host.len()].replace(".", "[.]"))
+        let suffix = host[2..host.len()].to_owned()
+        let escaped = suffix.replace(".", "[.]")
+        pattern.push(escaped)
     } else {
         pattern.push(host.replace(".", "[.]"))
     }
