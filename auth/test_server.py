@@ -20,7 +20,9 @@ class AuthTests(unittest.TestCase):
         c.request(method,path,body,headers=h); r=c.getresponse(); result=(r.status,dict(r.getheaders()),r.read()); c.close(); return result
     def test_login_logout(self):
         self.assertIn(b'Read-only status',self.req('GET','/')[2])
-        self.assertEqual(self.req('GET','/login')[0],200)
+        code, headers, _ = self.req('GET','/login')
+        self.assertEqual(code,200)
+        self.assertEqual(headers['Referrer-Policy'],'same-origin')
         h={'Origin':'https://example.test:9080','Content-Type':'application/x-www-form-urlencoded'}
         self.assertEqual(self.req('POST','/login','username=admin&password=bad',h)[0],401)
         code, headers, _ = self.req('POST','/login','username=admin&password=test-only-password',h)
