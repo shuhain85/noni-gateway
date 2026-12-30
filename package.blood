@@ -1,0 +1,4 @@
+Package {
+    name: "noni_gateway"
+    entry: "noni_gateway.main"
+}

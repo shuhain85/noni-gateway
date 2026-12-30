@@ -1,0 +1,15 @@
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.local.json
+routes.json
+config.local/
+state/
+backups/
+logs/
+build/
+.blood/

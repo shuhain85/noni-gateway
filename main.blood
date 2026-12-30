@@ -1,0 +1,122 @@
+namespace noni_gateway
+
+/// Canonical DNS names only. No whitespace, URL syntax, ports, or Unicode.
+pub fn valid_hostname(host: str) -> bool {
+    if host.len() > 253 || host.len() == 0 { return false }
+    let labels = host.split(".")
+    if labels.len() < 2 { return false }
+    for label in labels {
+        let n = label.len()
+        if n == 0 || n > 63 { return false }
+        if label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..n {
+            let c = label.byte(i)
+            if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Only private IPv4 upstreams are allowed at this initial checkpoint.
+pub fn valid_backend_ip(ip: str) -> bool {
+    if ip.len() > 15 { return false }
+    let parts = ip.split(".")
+    if parts.len() != 4 { return false }
+    let octets: Vec<u64> = []
+    for part in parts {
+        let n = part.len()
+        if n == 0 || n > 3 { return false }
+        if n > 1 && part.starts_with("0") { return false }
+        for i in 0..n {
+            let c = part.byte(i)
+            if c < '0' || c > '9' { return false }
+        }
+        let value = std.num.parse_u64(part) ?? 256u64
+        if value > 255 { return false }
+        octets.push(value)
+    }
+    octets[0] == 10 || (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31) || (octets[0] == 192 && octets[1] == 168)
+}
+
+pub fn valid_port(port: str) -> bool {
+    if port.len() == 0 || port.len() > 5 || port.starts_with("0") { return false }
+    for i in 0..port.len() {
+        let c = port.byte(i)
+        if c < '0' || c > '9' { return false }
+    }
+    let n = std.num.parse_u64(port) ?? 0u64
+    n >= 1 && n <= 65535
+}
+
+/// Read-only validation. No files, system commands, networking or privileges.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    try {
+        let args = std.os.args()
+        if args.len() != 4 {
+            std.sys.Stdio.write_out("NONI Gateway v0.1.0-dev\nUsage: blood run -- check example.test 10.0.0.42 443\nValidation only; no routing changes.\n")?
+            if args.len() == 0 { 0 } else { 2 }
+        } else if args[0] != "check" {
+            std.sys.Stdio.write_out("Unknown command.\n")?
+            2
+        } else if valid_hostname(args[1]) && valid_backend_ip(args[2]) && valid_port(args[3]) {
+            std.sys.Stdio.write_out("Valid route input (not applied).\n")?
+            0
+        } else {
+            std.sys.Stdio.write_out("Invalid route input.\n")?
+            2
+        }
+    } catch {
+        std.sys.IoError { .. } => 1,
+    }
+}
+
+test "valid canonical domain" {
+    assert valid_hostname("example.test")
+    assert valid_hostname("portal.example.test")
+    assert valid_hostname("a-1.example.test")
+}
+
+test "reject malformed host and config injection" {
+    assert !valid_hostname("example.test\nserver bad")
+    assert !valid_hostname("https://example.test")
+    assert !valid_hostname("example.test:443")
+    assert !valid_hostname("*.example.test")
+    assert !valid_hostname("example..test")
+    assert !valid_hostname("-a.example.test")
+    assert !valid_hostname("a-.example.test")
+    assert !valid_hostname("EXAMPLE.test")
+    assert !valid_hostname("example.test.")
+    assert !valid_hostname("localhost")
+}
+
+test "private IPv4 upstreams" {
+    assert valid_backend_ip("10.0.0.42")
+    assert valid_backend_ip("172.16.0.1")
+    assert valid_backend_ip("172.31.0.1")
+    assert valid_backend_ip("192.168.1.20")
+}
+
+test "reject ambiguous or nonprivate address" {
+    assert !valid_backend_ip("127.0.0.1")
+    assert !valid_backend_ip("169.254.169.254")
+    assert !valid_backend_ip("172.32.0.1")
+    assert !valid_backend_ip("10.0.0.256")
+    assert !valid_backend_ip("10.0.00.1")
+    assert !valid_backend_ip("10.0.0")
+    assert !valid_backend_ip("10.0.0.1:443")
+    assert !valid_backend_ip("10.0.0.1\n")
+}
+
+test "ports are strict canonical decimal" {
+    assert valid_port("1")
+    assert valid_port("443")
+    assert valid_port("65535")
+    assert !valid_port("0")
+    assert !valid_port("65536")
+    assert !valid_port("0443")
+    assert !valid_port("443\n")
+    assert !valid_port("+443")
+    assert !valid_port("")
+}
