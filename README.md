@@ -135,3 +135,33 @@ The trusted-LAN read-only overview lists saved domains by group, destination,
 ports and saved enable state. It also identifies whether each route matches
 the last successful test apply, has pending changes or has not been applied.
 It does not expose editing controls or assert live server health.
+
+### Public HTTP / TLS activation
+
+Only after verifying LAN test routes and checking ports 80 and 443 are
+available on the gateway, install public routing support on an existing
+installation:
+
+```sh
+git pull --ff-only
+sudo bash deploy/update-public-router.sh
+```
+
+The update installs the independent public service but does not start it.
+Unlock editing, verify the LAN test has the current saved routes and
+network settings, then explicitly confirm **Apply public configuration**
+with the same admin password. The worker requires a matching last applied
+LAN test manifest and running test service. It validates a separate HAProxy
+config, binds the existing gateway IP on TCP 80/443, and attempts rollback
+on startup or listener probe failure. It does not modify NAT, DNS, backend
+configuration, or the LAN test listeners. Reapplying public settings
+restarts the public service and can interrupt connections.
+
+Verify both public listeners locally before changing any router forwarding.
+The upstream sees the gateway's connection IP; TLS is passed through by SNI.
+Unknown SNI/HTTP hostnames are rejected; applications must enforce host
+authorization themselves. HTTP/3 (UDP 443), dedicated device ports, and
+other TCP services are not managed. Preserve existing device NAT rules.
+Do not change the origin's certificates or Cloudflare proxy settings.
+External reachability, login behavior, client-IP-dependent application
+behavior and the rollback plan must be checked before production cutover.

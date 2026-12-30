@@ -1,4 +1,4 @@
-"""Root socket worker: accepts validated route and network settings JSON; manages a separate LAN test HAProxy."""
+"""Root socket worker: accepts validated route and network settings JSON; manages isolated LAN test and public HAProxy instances."""
 import fcntl
 import grp
 import hashlib
@@ -20,6 +20,7 @@ CONF=Path('/etc/noni-gateway-router/settings.json')
 STATE=Path('/var/lib/noni-gateway-router')
 STATUS=Path('/var/lib/noni-gateway-router-status/active.json')
 SERVICE='noni-gateway-test-router.service'
+PUBLIC_SERVICE='noni-gateway-public-router.service'
 LIMIT=262144
 PRIVATE=[ipaddress.IPv4Network(x) for x in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')]
 
@@ -75,6 +76,15 @@ def cfg_for_lan(rendered,addr,net):
         rendered=rendered.replace(old,f'    bind {addr}:{port}\n    tcp-request connection reject unless {{ src {net} }}\n')
     if sum(x.lstrip().startswith('bind ') for x in rendered.splitlines())!=2: raise Invalid('Unexpected extra listener.')
     return rendered.encode()
+
+def cfg_for_public(rendered,addr):
+    if not rendered.startswith('# NONI Gateway preview ONLY\n'): raise Invalid('Unexpected Blood renderer output.')
+    for test_port,public_port in ((18080,80),(18443,443)):
+        old=f'    bind 127.0.0.1:{test_port}\n'
+        if rendered.count(old)!=1: raise Invalid('Unexpected preview listener.')
+        rendered=rendered.replace(old,f'    bind {addr}:{public_port}\n')
+    if sum(x.lstrip().startswith('bind ') for x in rendered.splitlines())!=2: raise Invalid('Unexpected extra listener.')
+    return rendered.replace('# NONI Gateway preview ONLY','# NONI Gateway public HTTP/TLS',1).encode()
 
 def command(args,timeout=15,**kw):
     return subprocess.run(args,check=True,capture_output=True,timeout=timeout,**kw)
@@ -135,25 +145,35 @@ def save_network(request):
     return {'ok':True,'message':'Network settings saved. Apply LAN test to activate them.'}
 
 
-def health(addr):
+def health(addr,ports=(18080,18443)):
     # Verify both test listeners and that a random, unregistered HTTP hostname is rejected.
     for _ in range(8):
         try:
-            conn=http.client.HTTPConnection(addr,18080,timeout=1)
+            conn=http.client.HTTPConnection(addr,ports[0],timeout=1)
             try:
                 conn.request('GET','/',headers={'Host':f'probe-{secrets.token_hex(8)}.invalid'})
                 res=conn.getresponse();res.read(4096)
                 if res.status!=403: raise OSError('Unexpected default route')
             finally: conn.close()
-            with socket.create_connection((addr,18443),timeout=1): pass
+            with socket.create_connection((addr,ports[1]),timeout=1): pass
             return
         except (OSError,http.client.HTTPException): time.sleep(.3)
     raise Invalid('New test listeners failed their health check.')
 
-def active():
-    return subprocess.run(['/usr/bin/systemctl','is-active','--quiet',SERVICE],timeout=5).returncode==0
+def active(service=SERVICE):
+    return subprocess.run(['/usr/bin/systemctl','is-active','--quiet',service],timeout=5).returncode==0
 
-def apply(data):
+def require_test_match(c,addr,net,manifest):
+    if manifest.get('mode')!='lan-test' or manifest.get('routes')!=c['routes'] or manifest.get('bind_ip')!=addr or manifest.get('trusted_cidr')!=net:
+        raise Invalid('Apply and verify the current LAN test configuration first.')
+
+def apply(data,public=False):
+    service=PUBLIC_SERVICE if public else SERVICE
+    status_file=STATUS.with_name('public.json') if public else STATUS
+    config_name='public.cfg' if public else 'active.cfg'
+    previous_name='public.previous.cfg' if public else 'previous.cfg'
+    ports=(80,443) if public else (18080,18443)
+
     # Serialize concurrent socket activations. Root only manages this isolated instance.
     with (STATE/'apply.lock').open('a') as lock:
         try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -161,42 +181,47 @@ def apply(data):
         assigned=interfaces()
         addr,net=validate_binding(json.loads(CONF.read_text()),assigned)
         c=validate(data,set(assigned),ipaddress.IPv4Network(net))
+        if public:
+            try: manifest=json.loads(STATUS.read_text())
+            except (OSError,ValueError): raise Invalid('No successful LAN test configuration found.') from None
+            require_test_match(c,addr,net,manifest)
+            if not active(SERVICE): raise Invalid('LAN test service must be running before public activation.')
         with tempfile.TemporaryDirectory(dir=STATE) as temp:
             t=Path(temp);os.chown(t,0,grp.getgrnam('noni-gateway-route').gr_gid);os.chmod(t,0o750)
             source=t/'routes.json';atomic(source,data,'noni-gateway-route')
             result=command(['/usr/sbin/runuser','-u','noni-gateway-route','--',str(APP/'noni-gateway'), 'preview',str(source)],timeout=10)
-            candidate=cfg_for_lan(result.stdout.decode('utf-8'),addr,net)
+            candidate=cfg_for_public(result.stdout.decode('utf-8'),addr) if public else cfg_for_lan(result.stdout.decode('utf-8'),addr,net)
             staged=t/'candidate.cfg';atomic(staged,candidate,'noni-gateway-route')
             command(['/usr/sbin/haproxy','-c','-f',str(staged)])
-            cfg=STATE/'active.cfg';old=cfg.read_bytes() if cfg.exists() else None
-            old_status=STATUS.read_bytes() if STATUS.exists() else None
-            was_running=active()
+            cfg=STATE/config_name;old=cfg.read_bytes() if cfg.exists() else None
+            old_status=status_file.read_bytes() if status_file.exists() else None
+            was_running=active(service)
             old_addr=json.loads(old_status)['bind_ip'] if old_status is not None else None
-            if old is not None: atomic(STATE/'previous.cfg',old,'noni-gateway-route')
+            if old is not None: atomic(STATE/previous_name,old,'noni-gateway-route')
             try:
                 atomic(cfg,candidate,'noni-gateway-route')
-                command(['/usr/bin/systemctl','restart',SERVICE],timeout=20)
-                health(addr)
-                manifest={'mode':'lan-test','revision':'"'+hashlib.sha256(data).hexdigest()+'"','routes':c['routes'],'bind_ip':addr,'trusted_cidr':net,'applied_at':int(time.time())}
-                atomic(STATUS,json.dumps(manifest).encode(),'noni-gateway-auth')
-                command(['/usr/bin/systemctl','enable',SERVICE],timeout=10)
+                command(['/usr/bin/systemctl','restart',service],timeout=20)
+                health(addr,ports)
+                manifest={'mode':'public' if public else 'lan-test','revision':'"'+hashlib.sha256(data).hexdigest()+'"','routes':c['routes'],'bind_ip':addr,'trusted_cidr':net,'applied_at':int(time.time())}
+                atomic(status_file,json.dumps(manifest).encode(),'noni-gateway-auth')
+                command(['/usr/bin/systemctl','enable',service],timeout=10)
             except Exception:
                 # Restore the prior file and restart the prior instance if it was running.
                 try:
-                    command(['/usr/bin/systemctl','stop',SERVICE],timeout=15)
+                    command(['/usr/bin/systemctl','stop',service],timeout=15)
                     if old is None: cfg.unlink(missing_ok=True)
                     else: atomic(cfg,old,'noni-gateway-route')
-                    if old_status is None: STATUS.unlink(missing_ok=True)
-                    else: atomic(STATUS,old_status,'noni-gateway-auth')
+                    if old_status is None: status_file.unlink(missing_ok=True)
+                    else: atomic(status_file,old_status,'noni-gateway-auth')
                     if was_running and old is not None:
-                        command(['/usr/bin/systemctl','restart',SERVICE],timeout=20);health(old_addr)
+                        command(['/usr/bin/systemctl','restart',service],timeout=20);health(old_addr,ports)
                     elif old is None:
-                        command(['/usr/bin/systemctl','disable',SERVICE],timeout=10)
+                        command(['/usr/bin/systemctl','disable',service],timeout=10)
                 except Exception:
-                    subprocess.run(['/usr/bin/systemctl','stop',SERVICE],timeout=15,capture_output=True)
-                    raise Invalid('Apply failed and rollback could not be verified. Test router stopped.') from None
-                raise Invalid('Apply failed. Previous test configuration restored.') from None
-    return {'ok':True,'message':'Test configuration applied. Public ports and routers unchanged.'}
+                    subprocess.run(['/usr/bin/systemctl','stop',service],timeout=15,capture_output=True)
+                    raise Invalid('Apply failed and rollback could not be verified. Affected router stopped.') from None
+                raise Invalid('Apply failed. Previous router configuration restored.') from None
+    return {'ok':True,'message':'Public TCP 80/443 enabled. MikroTik is unchanged.' if public else 'Test configuration applied. Public ports and routers unchanged.'}
 
 def dispatch(data):
     if len(data)>LIMIT: raise Invalid('Configuration too large.')
@@ -204,6 +229,8 @@ def dispatch(data):
     except (ValueError,UnicodeError,RecursionError): raise Invalid('Invalid JSON request.') from None
     if type(request) is dict and 'network' in request:
         return save_network(request)
+    if type(request) is dict and set(request)=={'public_routes'}:
+        return apply(json.dumps(request['public_routes'],separators=(',',':')).encode(),public=True)
     return apply(data)
 
 if __name__=='__main__':

@@ -202,14 +202,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with LOCK:
                 SESSIONS.pop(self.token(), None)
             return self.redirect('/', f'{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0')
-        if path not in ('/api/preview', '/api/routes', '/api/apply-test', '/api/network'):
+        if path not in ('/api/preview', '/api/routes', '/api/apply-test', '/api/network', '/api/apply-public'):
             return self.send(404, 'Not found.')
         if self.headers.get_content_type() != 'application/json':
             return self.send(415, 'JSON required.')
-        data = self.read_body(4096 if path in ('/api/apply-test','/api/network') else LIMIT)
+        data = self.read_body(4096 if path in ('/api/apply-test','/api/network','/api/apply-public') else LIMIT)
         if data is None: return
-        if path in ('/api/apply-test','/api/network'):
-            return self.apply_test(data,network=(path=='/api/network'))
+        if path in ('/api/apply-test','/api/network','/api/apply-public'):
+            return self.apply_test(data,network=(path=='/api/network'),public=(path=='/api/apply-public'))
         if path == '/api/routes':
             expected = self.headers.get_all('If-Match') or []
             if len(expected) != 1: return self.send(428, 'Route revision required.')
@@ -233,7 +233,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(422,'Invalid route groups or configuration.')
         return self.forward('POST', path, data)
 
-    def apply_test(self, body, network=False):
+    def apply_test(self, body, network=False, public=False):
         try:
             request = json.loads(body)
             fields={'password','revision','bind_ip','trusted_cidr'} if network else {'password','revision'}
@@ -262,6 +262,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if revision != request['revision']:
                     return self.send(409, 'Saved routes changed. Reload before applying.')
                 data=routing_payload(data)
+                if public: data=json.dumps({'public_routes':json.loads(data)},separators=(',',':')).encode()
             # Only route data or network settings cross the root-owned socket; never credentials.
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
                 conn.settimeout(175)
@@ -380,7 +381,14 @@ class Server(http.server.ThreadingHTTPServer):
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             count='Unavailable'
             draft='<p>Saved domain details unavailable.</p>'
-        return self.status_page.replace('<!--SAVED_COUNT-->',count).replace('<!--DRAFT_ROUTES-->',draft).replace('<!--TEST_ROUTES-->',rendered)
+        public_label='LAN test only';public_info='<p>No successful public configuration applied yet.</p>'
+        try:
+            public=json.loads(self.active_path.with_name('public.json').read_text())
+            public_label='Public configured'
+            public_info='<p>Listener: '+html.escape(public['bind_ip'])+' · TCP 80 / 443 · '+str(len(public['routes']))+' routes last applied. External forwarding and current health are not verified here.</p>'
+        except FileNotFoundError: pass
+        except (OSError,ValueError,TypeError,KeyError): public_info='<p>Public configuration unavailable.</p>'
+        return self.status_page.replace('<!--SAVED_COUNT-->',count).replace('<!--DRAFT_ROUTES-->',draft).replace('<!--TEST_ROUTES-->',rendered).replace('<!--PUBLIC_MODE-->',public_label).replace('<!--PUBLIC_INFO-->',public_info)
 
 
 if __name__ == '__main__':

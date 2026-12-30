@@ -10,7 +10,7 @@ systemctl is-active --quiet noni-gateway-auth.service
 for p in /opt/noni-gateway-router /etc/noni-gateway-router /var/lib/noni-gateway-router /var/lib/noni-gateway-router-status; do
     [[ ! -e $p ]] || { echo "Already installed or partial install: $p"; exit 1; }
 done
-units=(noni-gateway-test-router.service noni-gateway-router-apply.socket noni-gateway-router-apply@.service)
+units=(noni-gateway-public-router.service noni-gateway-test-router.service noni-gateway-router-apply.socket noni-gateway-router-apply@.service)
 for unit in "${units[@]}"; do [[ ! -e /etc/systemd/system/$unit ]] || exit 1; done
 tmp=$(mktemp -d); trap 'rm -rf -- "$tmp"' EXIT
 PYTHONDONTWRITEBYTECODE=1 python3 - "$repo/router" > "$tmp/settings.json" <<'PY'

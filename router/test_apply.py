@@ -64,3 +64,15 @@ class RouterTests(unittest.TestCase):
                 self.assertEqual(json.loads(conf.read_text()),request['network'])
                 with self.assertRaises(Invalid): worker.dispatch(json.dumps(request).encode())
                 cmd.assert_not_called()
+
+    def test_public_binds_and_match_requirement(self):
+        text='# NONI Gateway preview ONLY\nfrontend http\n    bind 127.0.0.1:18080\nfrontend tls\n    bind 127.0.0.1:18443\n'
+        config=worker.cfg_for_public(text,'10.0.0.1').decode()
+        self.assertIn('bind 10.0.0.1:80\n',config)
+        self.assertIn('bind 10.0.0.1:443\n',config)
+        self.assertNotIn('18080',config)
+        c={'version':1,'routes':[self.route]}
+        manifest={'mode':'lan-test','routes':[self.route],'bind_ip':'10.0.0.1','trusted_cidr':'10.0.0.0/24'}
+        worker.require_test_match(c,'10.0.0.1','10.0.0.0/24',manifest)
+        with self.assertRaises(Invalid): worker.require_test_match(c,'10.0.0.2','10.0.0.0/24',manifest)
+        with self.assertRaises(Invalid): worker.require_test_match({'routes':[]},'10.0.0.1','10.0.0.0/24',manifest)

@@ -1,0 +1,22 @@
+[Unit]
+Description=NONI Gateway public TCP HTTP and TLS routing
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/noni-gateway-router/public.cfg
+
+[Service]
+Type=simple
+User=noni-gateway-route
+Group=noni-gateway-route
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+ExecStartPre=/usr/sbin/haproxy -c -f /var/lib/noni-gateway-router/public.cfg
+ExecStart=/usr/sbin/haproxy -db -f /var/lib/noni-gateway-router/public.cfg
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+UMask=0077
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

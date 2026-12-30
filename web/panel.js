@@ -58,7 +58,7 @@ function draw(){
   el('empty').hidden=routes.length>0||groups.length>0;
   el('total').textContent=routes.length;el('enabled').textContent=routes.filter(r=>r.enabled).length;el('disabled').textContent=routes.filter(r=>!r.enabled).length;
   el('count-label').textContent=`${groups.length} group${groups.length===1?'':'s'} · ${routes.length} route${routes.length===1?'':'s'}`;
-  for(const id of ['add','empty-add','import','export','generate','apply-test','new-group'])el(id).disabled=busy;
+  for(const id of ['add','empty-add','import','export','generate','apply-test','new-group','apply-public'])el(id).disabled=busy;
   el('auto-group').disabled=busy||!ungrouped.length;
   el('route-form').querySelector('[type=submit]').disabled=busy;
   el('group-form').querySelector('[type=submit]').disabled=busy;
@@ -156,6 +156,18 @@ el('download').onclick=()=>{if(preview)saveFile('gateway-preview.cfg',preview,'t
 if(el('apply-form')){
 el('show-apply-password').onchange=()=>{el('apply-password').type=el('show-apply-password').checked?'text':'password';};
 el('apply-form').onsubmit=async e=>{e.preventDefault();if(busy)return;const password=el('apply-password').value;el('apply-password').value='';el('show-apply-password').checked=false;el('apply-password').type='password';if(!confirm('Apply the saved routes to LAN test ports only?'))return;busy=true;draw();status('Validating and starting the LAN test router…');try{const res=await checked(await fetch('/api/apply-test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password,revision})}));status(await res.text());}catch(e){status(e.message+' — Check the last applied overview before retrying.',true);}finally{busy=false;draw();}};
+}
+if(el('public-form')){
+  el('show-public-password').onchange=()=>{el('public-password').type=el('show-public-password').checked?'text':'password';};
+  el('public-form').onsubmit=async e=>{
+    e.preventDefault();if(busy||!el('public-confirm').checked)return;
+    const password=el('public-password').value;el('public-password').value='';el('public-password').type='password';el('show-public-password').checked=false;el('public-confirm').checked=false;
+    if(!confirm('Enable or update public TCP 80/443? This may interrupt existing gateway connections.'))return;
+    busy=true;draw();el('public-status').textContent='Validating public configuration…';
+    try{const res=await checked(await fetch('/api/apply-public',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password,revision})}));el('public-status').textContent=await res.text();}
+    catch(e){el('public-status').textContent=e.message+' — Check the overview before retrying.';}
+    finally{busy=false;draw();}
+  };
 }
 async function loadNetwork(){
   if(!el('network-form'))return;

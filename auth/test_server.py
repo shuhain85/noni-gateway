@@ -118,6 +118,21 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(self.req('GET','/api/routes')[0],401)
         self.assertNotIn(b'<!--DRAFT_ROUTES-->',body)
 
+    def test_public_apply_password_revision_and_payload(self):
+        h={'Origin':'https://example.test:9080','Content-Type':'application/json'}
+        self.assertEqual(self.req('POST','/api/apply-public','{}',h)[0],401)
+        _, headers, _=self.req('POST','/login','username=admin&password=test-only-password',{'Origin':h['Origin'],'Content-Type':'application/x-www-form-urlencoded'})
+        h['Cookie']=headers['Set-Cookie'].split(';',1)[0]
+        _,revision=self.s.store.get()
+        def post(password,rev):
+            return self.req('POST','/api/apply-public',json.dumps({'password':password,'revision':rev}),h)
+        self.assertEqual(post('wrong',revision)[0],403)
+        self.assertEqual(post('test-only-password','old')[0],409)
+        fake=MagicMock();conn=fake.socket.return_value.__enter__.return_value
+        conn.recv.side_effect=[b'{"ok":true,"message":"applied"}',b'']
+        with patch.object(server,'socket',fake):
+            self.assertEqual(post('test-only-password',revision)[0],200)
+        self.assertEqual(json.loads(conn.sendall.call_args.args[0]),{'public_routes':{'version':1,'routes':[]}})
     def test_rate_limit(self):
         h={'Origin':'https://example.test:9080','Content-Type':'application/x-www-form-urlencoded'}
         for _ in range(8): self.assertEqual(self.req('POST','/login','username=admin&password=bad',h)[0],401)
