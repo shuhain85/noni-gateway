@@ -1,0 +1,19 @@
+[Unit]
+Description=NONI Gateway LAN-only preview access
+After=network-online.target noni-gateway-preview.service
+Wants=network-online.target
+Requires=noni-gateway-preview.service
+
+[Service]
+Type=simple
+User=noni-gateway-preview
+Group=noni-gateway-preview
+ExecStartPre=/usr/sbin/haproxy -c -f /etc/noni-gateway-preview/lan.cfg
+ExecStart=/usr/sbin/haproxy -db -f /etc/noni-gateway-preview/lan.cfg
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

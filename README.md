@@ -53,3 +53,13 @@ ssh -N -L 9080:127.0.0.1:9080 noniadmin@GATEWAY_IP
 ```
 
 Open `http://127.0.0.1:9080`. Do not add a router port mapping for the panel. Stop the preview with Ctrl+C. No service is installed. The previous route validation checkpoint passed nine unit tests, lint, compilation and HAProxy syntax validation on the development machine. The new HTTP dependency and browser panel still require local compilation and browser testing.
+
+### Optional persistent LAN preview
+
+Stop the manual preview before installing. The installer accepts the built panel binary, the gateway's private LAN IP and a trusted private /24 or narrower CIDR. It runs the Blood panel on loopback under a dedicated unprivileged service account, plus a distinct HAProxy process on the LAN IP and port 9080 with a source-IP allowlist and strict Host/Origin checks. Neither service modifies the existing HAProxy service or ports 80/443. It refuses previously occupied paths or port 9080, checks the proxy configuration and rolls back a failed initial health check.
+
+```sh
+sudo bash deploy/install-preview-lan.sh /path/to/built/noni-gateway-panel LAN_IP TRUSTED_CIDR
+```
+
+This is a cleartext, unauthenticated development preview for a trusted LAN only. Do not forward port 9080 or expose it publicly. Keep actual sensitive configuration out of the preview. Live apply remains disabled. To stop LAN access and panel startup: `sudo systemctl disable --now noni-gateway-preview-lan.service noni-gateway-preview.service`. The installed proxy uses its own configuration file in `/etc/noni-gateway-preview/`.

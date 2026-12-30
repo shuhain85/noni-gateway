@@ -1,0 +1,17 @@
+[Unit]
+Description=NONI Gateway Blood preview panel
+After=network.target
+
+[Service]
+Type=simple
+User=noni-gateway-preview
+Group=noni-gateway-preview
+WorkingDirectory=/opt/noni-gateway-preview
+ExecStart=/opt/noni-gateway-preview/noni-gateway-panel
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
