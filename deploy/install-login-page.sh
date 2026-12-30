@@ -37,8 +37,9 @@ changed=false
 rollback(){ set +e; if $changed; then install -o root -g noni-gateway-preview -m 0640 "$tmp/old.cfg" "$cfg"; systemctl restart "$proxy" || systemctl stop "$proxy"; fi; systemctl disable --now "$unit"; rm -f -- "/etc/systemd/system/$unit"; rm -rf -- "$app" "$authconf"; systemctl daemon-reload; userdel noni-gateway-auth; echo 'Login page upgrade failed; previous password-protected preview restored or stopped.' >&2; }
 trap 'rollback' ERR
 install -d -m 0755 "$app"; install -d -o root -g noni-gateway-auth -m 0750 "$authconf"
-install -m 0644 "$repo/auth/server.py" "$repo/auth/login.html" "$repo/auth/login.css" "$repo/auth/login.js" "$repo/auth/status.html" "$repo/auth/favicon.png" "$app/"
+install -m 0644 "$repo/auth/server.py" "$repo/auth/route_store.py" "$repo/auth/login.html" "$repo/auth/login.css" "$repo/auth/login.js" "$repo/auth/status.html" "$repo/auth/favicon.png" "$app/"
 install -m 0644 "$repo/web/index.html" "$app/panel.html"
+install -m 0644 "$repo/web/panel.js" "$app/panel.js"
 install -o root -g noni-gateway-auth -m 0640 "$tmp/password.hash" "$tmp/auth.env" "$authconf/"
 install -m 0644 "$repo/deploy/$unit" /etc/systemd/system/
 systemctl daemon-reload

@@ -1,6 +1,7 @@
 """LAN preview authentication boundary; no Blood cryptography or live apply."""
 import crypt
 import hmac
+import json
 import http.client
 import http.cookies
 import http.server
@@ -11,6 +12,7 @@ import threading
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from route_store import RouteStore, Conflict
 
 COOKIE = '__Host-noni_session'
 IDLE = 30 * 60
@@ -134,10 +136,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == '/login.js':
             return self.send(200, self.server.login_js, 'text/javascript; charset=utf-8')
         if not self.authenticated():
-            return self.send(200, self.server.status_page, 'text/html; charset=utf-8') if path == '/' else self.send(401, 'Unlock editing first.')
+            return self.send(200, self.server.overview(), 'text/html; charset=utf-8') if path == '/' else self.send(401, 'Unlock editing first.')
         if path == '/':
             return self.send(200, self.server.panel_page, 'text/html; charset=utf-8')
-        if path in ('/panel.css', '/panel.js', '/healthz'):
+        if path == '/api/routes':
+            try:
+                data, revision = self.server.store.get()
+                return self.send(200, data, 'application/json; charset=utf-8', {'ETag': revision})
+            except (OSError, ValueError):
+                return self.send(500, 'Stored route data is unavailable.')
+        if path == '/panel.js':
+            return self.send(200, self.server.panel_js, 'text/javascript; charset=utf-8')
+        if path in ('/panel.css', '/healthz'):
             return self.forward('GET', path)
         return self.send(404, 'Not found.')
 
@@ -179,15 +189,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with LOCK:
                 SESSIONS.pop(self.token(), None)
             return self.redirect('/', f'{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0')
-        if path != '/api/preview':
+        if path not in ('/api/preview', '/api/routes'):
             return self.send(404, 'Not found.')
         if self.headers.get_content_type() != 'application/json':
             return self.send(415, 'JSON required.')
         data = self.read_body(LIMIT)
-        if data is not None:
-            return self.forward('POST', path, data)
+        if data is None: return
+        if path == '/api/routes':
+            expected = self.headers.get_all('If-Match') or []
+            if len(expected) != 1: return self.send(428, 'Route revision required.')
+            code, preview = self.backend('POST', '/api/preview', data)
+            if code != 200: return self.send(code, preview)
+            if not self.authenticated(): return self.send(401, 'Session expired.')
+            try:
+                revision = self.server.store.put_validated(data, expected[0])
+            except Conflict:
+                return self.send(409, 'Routes changed in another browser. Reload before saving.')
+            except (OSError, ValueError):
+                return self.send(500, 'Could not save route data.')
+            return self.send(200, data, 'application/json; charset=utf-8', {'ETag': revision})
+        return self.forward('POST', path, data)
 
-    def forward(self, method, path, body=None):
+    def backend(self, method, path, body=None):
         # Closed allowlist; no caller-supplied target, headers, cookies or credentials forwarded.
         conn = http.client.HTTPConnection('127.0.0.1', self.server.backend_port, timeout=5)
         headers = {'Host': '127.0.0.1:9080'}
@@ -197,22 +220,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
             conn.request(method, path, body=body, headers=headers)
             response = conn.getresponse(); data = response.read(1024 * 1024 + 1)
             if len(data) > 1024 * 1024:
-                return self.send(502, 'Preview response too large.')
-            kind = {'/panel.css': 'text/css; charset=utf-8', '/panel.js': 'text/javascript; charset=utf-8'}.get(path, 'text/plain; charset=utf-8')
+                return 502, b'Preview response too large.'
             code = response.status
         except (OSError, http.client.HTTPException):
-            return self.send(502, 'Preview service unavailable.')
+            return 502, b'Preview service unavailable.'
         finally:
             conn.close()
-        return self.send(code, data, kind)
+        return code, data
+
+    def forward(self, method, path, body=None):
+        code,data = self.backend(method,path,body)
+        kind = 'text/css; charset=utf-8' if path == '/panel.css' else 'text/plain; charset=utf-8'
+        return self.send(code,data,kind)
 
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
-    def __init__(self, addr, host, stored, backend_port=9080):
+    def __init__(self, addr, host, stored, backend_port=9080, state_dir='/var/lib/noni-gateway-auth'):
         if not re.fullmatch(r'\$6\$[./0-9A-Za-z$=]+', stored):
             raise ValueError('Unsupported password hash')
         self.host_name = host; self.password_hash = stored; self.backend_port = backend_port
+        self.store = RouteStore(state_dir)
+        self.panel_js = (PAGE / 'panel.js').read_bytes()
         self.status_page = (PAGE / 'status.html').read_text()
         self.favicon = (PAGE / 'favicon.png').read_bytes()
         self.login_page = (PAGE / 'login.html').read_text()
@@ -224,6 +253,14 @@ class Server(http.server.ThreadingHTTPServer):
         page = page.replace('</head>', '<link rel="icon" type="image/png" href="/favicon.png"></head>').replace('<small>Domain routing</small>', '<small>v0.1.0-dev</small>').replace('<span class="mark">N</span>', '<img src="/favicon.png" class="mark" alt="">')
         self.panel_page = page.replace(marker, '<div class="actions"><span class="preview-badge">Preview mode</span><form method="post" action="/logout"><button class="secondary" type="submit">Lock editing</button></form></div>')
         super().__init__(addr, Handler)
+
+    def overview(self):
+        try:
+            data, _ = self.store.get()
+            count = str(len(json.loads(data)['routes']))
+        except (OSError, ValueError):
+            count = 'Unavailable'
+        return self.status_page.replace('<!--SAVED_COUNT-->',count)
 
 
 if __name__ == '__main__':
