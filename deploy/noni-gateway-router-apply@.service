@@ -1,0 +1,12 @@
+[Unit]
+Description=NONI Gateway validated test apply worker
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /opt/noni-gateway-router/apply.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=180
+NoNewPrivileges=true
+UMask=0077

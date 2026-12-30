@@ -77,3 +77,32 @@ Run `sudo bash deploy/install-login-page.sh` after the HTTPS/password preview is
 ### Persistent draft storage
 
 For an existing branded-login installation, run `sudo bash deploy/update-route-storage.sh`. Authenticated route changes are validated by Blood and saved atomically to `/var/lib/noni-gateway-auth/routes.json`; the previous revision is retained in `routes.previous.json`. The API requires a matching revision for writes and rejects outdated browser tabs. The read-only overview shows the number of saved drafts, not live routes. The service account owns the private state directory. This update does not bind traffic ports, modify/reload HAProxy, or touch router settings. Actual live activation is a separate step.
+
+### LAN test router (development only)
+
+The existing production HAProxy and public forwarding are not managed by this
+checkpoint. Build the Blood CLI, then install a socket-activated apply worker
+with the gateway LAN address, trusted /24 (or narrower) and explicit approved
+backend addresses supplied at install time.
+
+```sh
+work=$(mktemp -d)
+blood build -o "$work/noni-gateway"
+sudo bash deploy/install-test-router.sh "$work/noni-gateway" LAN_IP LAN_CIDR BACKEND_IP [ADDITIONAL_BACKEND_IP]
+sudo bash deploy/update-route-storage.sh
+```
+
+Use the existing HTTPS management panel, unlock editing, save routes, then
+choose **Apply LAN test** and confirm the admin password. This starts the
+isolated service on HTTP 18080 and HTTPS 18443, with trusted-source ACLs. It
+validates the candidate with HAProxy before replacing the last configuration
+and attempts rollback if startup or listener checks fail. Unknown domains are
+rejected. The status page shows the last applied configuration, not ongoing
+health. Test routes send actual traffic to approved backend addresses; use
+safe test requests. TLS passes through to the backend, and the upstream sees
+the gateway source IP. No certificates are issued by this router.
+
+If the management request times out, check the overview and service status
+before retrying. An unsuccessful rollback stops the test service. This
+checkpoint requires real Debian/systemd/HAProxy integration testing before
+production use. Never forward these test ports from the Internet.

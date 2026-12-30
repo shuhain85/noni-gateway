@@ -1,6 +1,7 @@
-import crypt, http.client, http.server, tempfile, threading, unittest
+import crypt, http.client, http.server, tempfile, threading, unittest, json, socket
 from route_store import RouteStore, Conflict
 from pathlib import Path
+from unittest.mock import patch, MagicMock
 import server
 
 class AuthTests(unittest.TestCase):
@@ -12,7 +13,7 @@ class AuthTests(unittest.TestCase):
         (p/'panel.js').write_text('')
         (p/'panel.html').write_text('<span class="preview-badge">Preview mode</span>')
         server.PAGE = p; server.SESSIONS.clear(); server.FAILURES.clear()
-        self.s = server.Server(('127.0.0.1',0),'example.test:9080',crypt.crypt('test-only-password',crypt.mksalt(crypt.METHOD_SHA512)),state_dir=p)
+        self.s = server.Server(('127.0.0.1',0),'example.test:9080',crypt.crypt('test-only-password',crypt.mksalt(crypt.METHOD_SHA512)),state_dir=p, apply_socket=p/"apply.sock", active_path=p/"active.json")
         self.t = threading.Thread(target=self.s.serve_forever,daemon=True); self.t.start()
     def tearDown(self):
         self.s.shutdown(); self.s.server_close(); self.t.join(); self.tmp.cleanup()
@@ -37,6 +38,26 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(self.req('GET','/',headers={'Host':'bad.test'})[0],403)
         self.assertEqual(self.req('POST','/login','username=admin&password=test-only-password',{'Origin':'https://bad.test','Content-Type':'application/x-www-form-urlencoded'})[0],403)
         self.assertEqual(self.req('POST','/api/preview','{}',{'Origin':'https://example.test:9080','Content-Type':'application/json'})[0],401)
+    def test_apply_requires_password_and_current_revision(self):
+        h={'Origin':'https://example.test:9080','Content-Type':'application/json'}
+        self.assertEqual(self.req('POST','/api/apply-test','{}',h)[0],401)
+        _, headers, _ = self.req('POST','/login','username=admin&password=test-only-password',{'Origin':h['Origin'],'Content-Type':'application/x-www-form-urlencoded'})
+        h['Cookie']=headers['Set-Cookie'].split(';',1)[0]
+        data, revision=self.s.store.get()
+        def post(password,rev):
+            return self.req('POST','/api/apply-test',json.dumps(dict(password=password,revision=rev)),h)
+        self.assertEqual(post('wrong',revision)[0],403)
+        self.assertEqual(post('test-only-password','outdated')[0],409)
+        # The local sandbox does not permit AF_UNIX sockets. Mock only the
+        # socket client while exercising the real HTTP authentication path.
+        fake=MagicMock()
+        conn=fake.socket.return_value.__enter__.return_value
+        conn.recv.side_effect=[b'{"ok":true,"message":"applied"}',b'']
+        with patch.object(server,'socket',fake):
+            self.assertEqual(post('test-only-password',revision)[0],200)
+        conn.connect.assert_called_once_with(str(self.s.apply_socket))
+        conn.sendall.assert_called_once_with(data)
+        conn.shutdown.assert_called_once_with(fake.SHUT_WR)
     def test_rate_limit(self):
         h={'Origin':'https://example.test:9080','Content-Type':'application/x-www-form-urlencoded'}
         for _ in range(8): self.assertEqual(self.req('POST','/login','username=admin&password=bad',h)[0],401)

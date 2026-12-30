@@ -29,4 +29,4 @@ done
 $ready
 [[ $(curl --noproxy '*' -s --max-time 5 -o /dev/null -w '%{http_code}' -H "Host: $host" http://127.0.0.1:9081/api/routes) == 401 ]]
 trap - ERR
-echo 'Persistent draft storage ready. Unlock editing, save a route and reload the page to verify persistence. No live routing changed.'
+echo 'Management panel updated. Saved drafts preserved. Public routing unchanged.'

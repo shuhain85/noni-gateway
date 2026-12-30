@@ -1,6 +1,8 @@
 """LAN preview authentication boundary; no Blood cryptography or live apply."""
 import crypt
 import hmac
+import html
+import socket
 import json
 import http.client
 import http.cookies
@@ -189,12 +191,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with LOCK:
                 SESSIONS.pop(self.token(), None)
             return self.redirect('/', f'{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0')
-        if path not in ('/api/preview', '/api/routes'):
+        if path not in ('/api/preview', '/api/routes', '/api/apply-test'):
             return self.send(404, 'Not found.')
         if self.headers.get_content_type() != 'application/json':
             return self.send(415, 'JSON required.')
-        data = self.read_body(LIMIT)
+        data = self.read_body(4096 if path == '/api/apply-test' else LIMIT)
         if data is None: return
+        if path == '/api/apply-test':
+            return self.apply_test(data)
         if path == '/api/routes':
             expected = self.headers.get_all('If-Match') or []
             if len(expected) != 1: return self.send(428, 'Route revision required.')
@@ -209,6 +213,49 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(500, 'Could not save route data.')
             return self.send(200, data, 'application/json; charset=utf-8', {'ETag': revision})
         return self.forward('POST', path, data)
+
+    def apply_test(self, body):
+        try:
+            request = json.loads(body)
+            if not isinstance(request, dict) or set(request) != {'password', 'revision'} or not all(isinstance(v, str) for v in request.values()):
+                raise ValueError()
+        except (ValueError, UnicodeError, RecursionError):
+            return self.send(400, 'Invalid apply request.')
+        with LOCK:
+            now = time.monotonic()
+            prune(now)
+            if len(FAILURES) >= 8:
+                outcome = 429
+            elif not verify_password('admin', request['password'], self.server.password_hash):
+                FAILURES.append(now)
+                outcome = 403
+            else:
+                outcome = 200
+        if outcome == 429: return self.send(429, 'Too many attempts. Wait one minute.')
+        if outcome == 403: return self.send(403, 'Incorrect password.')
+        if not self.authenticated(): return self.send(401, 'Session expired.')
+        try:
+            data, revision = self.server.store.get()
+            if revision != request['revision']:
+                return self.send(409, 'Saved routes changed. Reload before applying.')
+            # Only validated route data crosses the root-owned socket; never credentials.
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                conn.settimeout(175)
+                conn.connect(str(self.server.apply_socket))
+                conn.sendall(data)
+                conn.shutdown(socket.SHUT_WR)
+                response = b''
+                while True:
+                    chunk = conn.recv(4096)
+                    if not chunk: break
+                    response += chunk
+                    if len(response) > 16384: raise ValueError()
+            result = json.loads(response)
+            if type(result.get('ok')) is not bool or not isinstance(result.get('message'), str):
+                raise ValueError()
+            return self.send(200 if result['ok'] else 422, result['message'])
+        except (OSError, ValueError, AttributeError):
+            return self.send(503, 'Test apply unavailable or response lost. Check the last applied overview before retrying.')
 
     def backend(self, method, path, body=None):
         # Closed allowlist; no caller-supplied target, headers, cookies or credentials forwarded.
@@ -236,11 +283,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
-    def __init__(self, addr, host, stored, backend_port=9080, state_dir='/var/lib/noni-gateway-auth'):
+    def __init__(self, addr, host, stored, backend_port=9080, state_dir='/var/lib/noni-gateway-auth', apply_socket='/run/noni-gateway-router.sock', active_path='/var/lib/noni-gateway-router-status/active.json'):
         if not re.fullmatch(r'\$6\$[./0-9A-Za-z$=]+', stored):
             raise ValueError('Unsupported password hash')
         self.host_name = host; self.password_hash = stored; self.backend_port = backend_port
         self.store = RouteStore(state_dir)
+        self.apply_socket = Path(apply_socket)
+        self.active_path = Path(active_path)
         self.panel_js = (PAGE / 'panel.js').read_bytes()
         self.status_page = (PAGE / 'status.html').read_text()
         self.favicon = (PAGE / 'favicon.png').read_bytes()
@@ -260,7 +309,15 @@ class Server(http.server.ThreadingHTTPServer):
             count = str(len(json.loads(data)['routes']))
         except (OSError, ValueError):
             count = 'Unavailable'
-        return self.status_page.replace('<!--SAVED_COUNT-->',count)
+        try:
+            manifest = json.loads(self.active_path.read_text())
+            rows = manifest['routes']
+            rendered = '<ul>' + ''.join('<li><strong>'+html.escape(r['host'])+'</strong> → '+html.escape(r['address'])+' · '+('Enabled' if r['enabled'] else 'Disabled')+'</li>' for r in rows) + '</ul>' if rows else '<p>No routes in last applied configuration.</p>'
+        except FileNotFoundError:
+            rendered = '<div class="empty-state">No test configuration applied yet.</div>'
+        except (OSError, ValueError, KeyError, TypeError):
+            rendered = '<p>Last applied configuration unavailable.</p>'
+        return self.status_page.replace('<!--SAVED_COUNT-->',count).replace('<!--TEST_ROUTES-->',rendered)
 
 
 if __name__ == '__main__':

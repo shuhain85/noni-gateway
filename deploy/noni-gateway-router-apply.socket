@@ -1,0 +1,14 @@
+[Unit]
+Description=NONI Gateway restricted test apply socket
+
+[Socket]
+ListenStream=/run/noni-gateway-router.sock
+SocketUser=root
+SocketGroup=noni-gateway-auth
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target
