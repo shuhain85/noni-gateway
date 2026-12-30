@@ -14,3 +14,6 @@ logs/
 build/
 .blood/
 *.cfg
+__pycache__/
+*.pyc
+password.hash

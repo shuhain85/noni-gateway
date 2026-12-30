@@ -1,0 +1,227 @@
+"""LAN preview authentication boundary; no Blood cryptography or live apply."""
+import crypt
+import hmac
+import http.client
+import http.cookies
+import http.server
+import os
+import re
+import secrets
+import threading
+import time
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+COOKIE = '__Host-noni_session'
+IDLE = 30 * 60
+ABSOLUTE = 8 * 60 * 60
+LIMIT = 256 * 1024
+LOCK = threading.Lock()
+SESSIONS = {}
+FAILURES = []
+PAGE = Path(__file__).resolve().parent
+SECURITY = {
+    'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+}
+
+
+def prune(now):
+    for token, (created, last) in list(SESSIONS.items()):
+        if now - created >= ABSOLUTE or now - last >= IDLE:
+            del SESSIONS[token]
+    FAILURES[:] = [x for x in FAILURES if now - x < 60]
+
+
+def verify_password(username, password, stored):
+    if not 1 <= len(password) <= 128 or '\x00' in password:
+        return False
+    try:
+        actual = crypt.crypt(password, stored)
+    except (ValueError, OSError):
+        return False
+    return bool(actual and hmac.compare_digest(actual, stored) and username == 'admin')
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.0'
+    server_version = 'NONI Gateway'
+    sys_version = ''
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(10)
+
+    def log_message(self, *args):
+        pass  # No cookies, credentials, query strings, or route payloads in logs.
+
+    def send(self, code, body=b'', kind='text/plain; charset=utf-8', extra=None):
+        if isinstance(body, str):
+            body = body.encode('utf-8')
+        self.send_response(code)
+        for k, v in SECURITY.items():
+            self.send_header(k, v)
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(body)
+        self.close_connection = True
+
+    def redirect(self, location, cookie=None):
+        extra = {'Location': location}
+        if cookie is not None:
+            extra['Set-Cookie'] = cookie
+        self.send(303, extra=extra)
+
+    def host_ok(self):
+        return self.headers.get_all('Host') == [self.server.host_name]
+
+    def origin_ok(self):
+        return self.headers.get_all('Origin') == ['https://' + self.server.host_name]
+
+    def token(self):
+        try:
+            jar = http.cookies.SimpleCookie()
+            jar.load(self.headers.get('Cookie', ''))
+            val = jar[COOKIE].value if COOKIE in jar else ''
+            return val if re.fullmatch(r'[A-Za-z0-9_-]{43}', val) else ''
+        except http.cookies.CookieError:
+            return ''
+
+    def authenticated(self):
+        token = self.token()
+        with LOCK:
+            now = time.monotonic()
+            prune(now)
+            if token not in SESSIONS:
+                return False
+            SESSIONS[token] = (SESSIONS[token][0], now)
+            return True
+
+    def login_page(self, error='', code=200):
+        # Only fixed error strings are supplied; no username or password echoed.
+        page = self.server.login_page.replace('<!--LOGIN_ERROR-->', error)
+        self.send(code, page, 'text/html; charset=utf-8')
+
+    def read_body(self, max_length):
+        lengths = self.headers.get_all('Content-Length') or []
+        if self.headers.get('Transfer-Encoding') or len(lengths) != 1 or not lengths[0].isdigit():
+            self.send(400, 'Invalid request framing.')
+            return None
+        if len(lengths[0]) > 8 or int(lengths[0]) > max_length:
+            self.send(413, 'Request too large.')
+            return None
+        n = int(lengths[0]); data = self.rfile.read(n)
+        if len(data) != n:
+            self.send(400, 'Incomplete request.')
+            return None
+        return data
+
+    def do_GET(self):
+        if not self.host_ok():
+            return self.send(403, 'Forbidden host.')
+        path = urlsplit(self.path).path
+        if path == '/login':
+            return self.redirect('/') if self.authenticated() else self.login_page()
+        if path == '/login.css':
+            return self.send(200, self.server.login_css, 'text/css; charset=utf-8')
+        if path == '/login.js':
+            return self.send(200, self.server.login_js, 'text/javascript; charset=utf-8')
+        if not self.authenticated():
+            return self.redirect('/login') if path == '/' else self.send(401, 'Sign in required.')
+        if path == '/':
+            return self.send(200, self.server.panel_page, 'text/html; charset=utf-8')
+        if path in ('/panel.css', '/panel.js', '/healthz'):
+            return self.forward('GET', path)
+        return self.send(404, 'Not found.')
+
+    def do_POST(self):
+        if not self.host_ok() or not self.origin_ok():
+            return self.send(403, 'Forbidden origin or host.')
+        path = urlsplit(self.path).path
+        if path == '/login':
+            if self.headers.get_content_type() != 'application/x-www-form-urlencoded':
+                return self.send(415, 'Form required.')
+            data = self.read_body(4096)
+            if data is None: return
+            try:
+                form = parse_qs(data.decode('utf-8'), strict_parsing=True, max_num_fields=2)
+                if set(form) != {'username', 'password'} or any(len(v) != 1 for v in form.values()):
+                    raise ValueError()
+            except (ValueError, UnicodeError):
+                return self.login_page('<p class="error">Invalid sign-in request.</p>', 400)
+            with LOCK:
+                now = time.monotonic(); prune(now)
+                if len(FAILURES) >= 8:
+                    outcome = 429
+                elif not verify_password(form['username'][0], form['password'][0], self.server.password_hash):
+                    FAILURES.append(now); outcome = 401
+                else:
+                    SESSIONS.pop(self.token(), None)
+                    if len(SESSIONS) >= 32:
+                        SESSIONS.pop(min(SESSIONS, key=lambda t: SESSIONS[t][1]))
+                    token = secrets.token_urlsafe(32)
+                    SESSIONS[token] = (now, now); outcome = 303
+            if outcome == 429:
+                return self.login_page('<p class="error">Too many attempts. Wait one minute.</p>', 429)
+            if outcome == 401:
+                return self.login_page('<p class="error">Incorrect username or password.</p>', 401)
+            return self.redirect('/', f'{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict')
+        if not self.authenticated():
+            return self.send(401, 'Session expired. Sign in again.')
+        if path == '/logout':
+            with LOCK:
+                SESSIONS.pop(self.token(), None)
+            return self.redirect('/login', f'{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0')
+        if path != '/api/preview':
+            return self.send(404, 'Not found.')
+        if self.headers.get_content_type() != 'application/json':
+            return self.send(415, 'JSON required.')
+        data = self.read_body(LIMIT)
+        if data is not None:
+            return self.forward('POST', path, data)
+
+    def forward(self, method, path, body=None):
+        # Closed allowlist; no caller-supplied target, headers, cookies or credentials forwarded.
+        conn = http.client.HTTPConnection('127.0.0.1', self.server.backend_port, timeout=5)
+        headers = {'Host': '127.0.0.1:9080'}
+        if method == 'POST':
+            headers.update({'Origin': 'http://127.0.0.1:9080', 'Content-Type': 'application/json'})
+        try:
+            conn.request(method, path, body=body, headers=headers)
+            response = conn.getresponse(); data = response.read(1024 * 1024 + 1)
+            if len(data) > 1024 * 1024:
+                return self.send(502, 'Preview response too large.')
+            kind = {'/panel.css': 'text/css; charset=utf-8', '/panel.js': 'text/javascript; charset=utf-8'}.get(path, 'text/plain; charset=utf-8')
+            code = response.status
+        except (OSError, http.client.HTTPException):
+            return self.send(502, 'Preview service unavailable.')
+        finally:
+            conn.close()
+        return self.send(code, data, kind)
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    def __init__(self, addr, host, stored, backend_port=9080):
+        if not re.fullmatch(r'\$6\$[./0-9A-Za-z$=]+', stored):
+            raise ValueError('Unsupported password hash')
+        self.host_name = host; self.password_hash = stored; self.backend_port = backend_port
+        self.login_page = (PAGE / 'login.html').read_text()
+        self.login_css = (PAGE / 'login.css').read_bytes()
+        self.login_js = (PAGE / 'login.js').read_bytes()
+        page = (PAGE / 'panel.html').read_text()
+        marker = '<span class="preview-badge">Preview mode</span>'
+        if page.count(marker) != 1: raise ValueError('Panel template changed')
+        self.panel_page = page.replace(marker, '<div class="actions"><span class="preview-badge">Preview mode</span><form method="post" action="/logout"><button class="secondary" type="submit">Sign out</button></form></div>')
+        super().__init__(addr, Handler)
+
+
+if __name__ == '__main__':
+    host = os.environ['NONI_PREVIEW_HOST']
+    stored = Path('/etc/noni-gateway-auth/password.hash').read_text().strip()
+    Server(('127.0.0.1', 9081), host, stored).serve_forever()

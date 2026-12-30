@@ -1,0 +1,19 @@
+[Unit]
+Description=NONI Gateway preview login session service
+After=network.target noni-gateway-preview.service
+Requires=noni-gateway-preview.service
+
+[Service]
+Type=simple
+User=noni-gateway-auth
+Group=noni-gateway-auth
+EnvironmentFile=/etc/noni-gateway-auth/auth.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/noni-gateway-auth/server.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
