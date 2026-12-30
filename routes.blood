@@ -1,0 +1,103 @@
+namespace noni_gateway
+
+/// Strict, versioned configuration. All values are data, not raw HAProxy syntax.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Route {
+    pub host: str,
+    pub address: str,
+    pub http_port: u16,
+    pub https_port: u16,
+    pub enabled: bool,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct RouteConfig {
+    pub version: u64,
+    pub routes: Vec<Route>,
+}
+
+/// A wildcard matches exactly one DNS label. The bare suffix never matches.
+pub fn valid_pattern(host: str) -> bool {
+    if host.starts_with("*.") {
+        host.len() <= 253 && valid_hostname(host[2..host.len()])
+    } else {
+        valid_hostname(host)
+    }
+}
+
+pub fn valid_config(config: RouteConfig) -> bool {
+    if config.version != 1 || config.routes.len() > 256 { return false }
+    for i in 0..config.routes.len() {
+        let r = config.routes[i]
+        if !valid_pattern(r.host) || !valid_backend_ip(r.address) || r.http_port == 0 || r.https_port == 0 {
+            return false
+        }
+        for j in 0..i {
+            if config.routes[j].host == r.host { return false }
+        }
+    }
+    true
+}
+
+/// Regex input is already validated canonical ASCII. Dots become literal dots.
+priv fn host_regex(host: str, http: bool) -> str {
+    let pattern = "^"
+    if host.starts_with("*.") {
+        pattern.push("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.]")
+        pattern.push(host[2..host.len()].replace(".", "[.]"))
+    } else {
+        pattern.push(host.replace(".", "[.]"))
+    }
+    if http { pattern.push("(:[0-9]{1,5})?") }
+    pattern.push(r"$")
+    pattern
+}
+
+/// Preview configuration is intentionally restricted to loopback/high ports.
+/// No system config, files, privileged operations or live listener changes.
+pub fn render_preview(config: RouteConfig) -> Option<str> {
+    if !valid_config(config) { return .None }
+    let out = "# NONI Gateway preview ONLY\nglobal\n    maxconn 256\n\ndefaults\n    timeout connect 5s\n    timeout client 60s\n    timeout server 60s\n\nfrontend preview_http\n    bind 127.0.0.1:18080\n    mode http\n    http-request deny deny_status 400 unless { req.fhdr_cnt(host) eq 1 }\n"
+    for pass in 0..2u64 {
+        for i in 0..config.routes.len() {
+            let r = config.routes[i]
+            if r.host.starts_with("*.") != (pass == 1) { continue }
+            let pattern = host_regex(r.host, true)
+            let backend = if r.enabled { "http_$i" } else { "reject_http" }
+            out.push("    acl host_$i req.fhdr(host) -i -m reg '$pattern'\n")
+            out.push("    use_backend $backend if host_$i\n")
+        }
+    }
+    out.push("    default_backend reject_http\n\nfrontend preview_tls\n    bind 127.0.0.1:18443\n    mode tcp\n    tcp-request inspect-delay 5s\n    tcp-request content accept if { req.ssl_hello_type 1 }\n")
+    for pass in 0..2u64 {
+        for i in 0..config.routes.len() {
+            let r = config.routes[i]
+            if r.host.starts_with("*.") != (pass == 1) { continue }
+            let pattern = host_regex(r.host, false)
+            let backend = if r.enabled { "tls_$i" } else { "reject_tls" }
+            out.push("    acl sni_$i req.ssl_sni -i -m reg '$pattern'\n")
+            out.push("    use_backend $backend if sni_$i\n")
+        }
+    }
+    out.push("    default_backend reject_tls\n\nbackend reject_http\n    mode http\n    http-request deny deny_status 403\n\nbackend reject_tls\n    mode tcp\n    tcp-request content reject\n")
+    for i in 0..config.routes.len() {
+        let r = config.routes[i]
+        if !r.enabled { continue }
+        out.push("\nbackend http_$i\n    mode http\n    server upstream ${r.address}:${r.http_port}\n")
+        out.push("\nbackend tls_$i\n    mode tcp\n    server upstream ${r.address}:${r.https_port}\n")
+    }
+    .Some(out)
+}
+
+/// The JSON parser is strict about missing, repeated and unknown fields.
+pub fn decode_routes(text: str) -> Option<RouteConfig> {
+    if text.len() > 262144 { return .None }
+    try {
+        let c = std.json.decode<RouteConfig>(text)?
+        if valid_config(c) { .Some(c) } else { .None }
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}

@@ -50,12 +50,22 @@ pub fn valid_port(port: str) -> bool {
     n >= 1 && n <= 65535
 }
 
-/// Read-only validation. No files, system commands, networking or privileges.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+/// Read-only validation and preview. Reads a local JSON file; never writes or applies it.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     try {
         let args = std.os.args()
-        if args.len() != 4 {
-            std.sys.Stdio.write_out("NONI Gateway v0.1.0-dev\nUsage: blood run -- check example.test 10.0.0.42 443\nValidation only; no routing changes.\n")?
+        if args.len() == 2 && args[0] == "preview" {
+            let input = std.sys.Fs.read_text(args[1])?
+            if decode_routes(input) is .Some(config) {
+                if render_preview(config) is .Some(preview) {
+                    std.sys.Stdio.write_out(preview)?
+                    return 0
+                }
+            }
+            std.sys.Stdio.eprintln("Invalid route configuration.")
+            2
+        } else if args.len() != 4 {
+            std.sys.Stdio.write_out("NONI Gateway v0.1.0-dev\nUsage: blood run -- check example.test 10.0.0.42 443\nPreview: blood run -- preview examples/routes.example.json\nValidation only; no routing changes.\n")?
             if args.len() == 0 { 0 } else { 2 }
         } else if args[0] != "check" {
             std.sys.Stdio.write_out("Unknown command.\n")?
@@ -69,6 +79,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         }
     } catch {
         std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 2,
     }
 }
 

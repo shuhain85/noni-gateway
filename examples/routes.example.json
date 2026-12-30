@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "routes": [
+    {"host": "example.test", "address": "10.0.0.42", "http_port": 80, "https_port": 443, "enabled": true},
+    {"host": "*.example.test", "address": "10.0.0.42", "http_port": 80, "https_port": 443, "enabled": true},
+    {"host": "admin.example.test", "address": "10.0.0.43", "http_port": 80, "https_port": 443, "enabled": false}
+  ]
+}

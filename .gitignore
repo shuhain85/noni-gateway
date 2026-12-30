@@ -13,3 +13,4 @@ backups/
 logs/
 build/
 .blood/
+*.cfg

@@ -1,0 +1,60 @@
+namespace noni_gateway
+
+priv fn fixture() -> RouteConfig {
+    RouteConfig { version: 1, routes: [
+        Route { host: "*.example.test", address: "10.0.0.42", http_port: 80, https_port: 443, enabled: true },
+        Route { host: "admin.example.test", address: "10.0.0.43", http_port: 8080, https_port: 8443, enabled: false },
+        Route { host: "example.test", address: "10.0.0.44", http_port: 80, https_port: 443, enabled: true },
+    ] }
+}
+
+test "valid one-label wildcard syntax" {
+    assert valid_pattern("*.example.test")
+    assert valid_pattern("a.example.test")
+    assert !valid_pattern("**.example.test")
+    assert !valid_pattern("a.*.example.test")
+    assert !valid_pattern("*.example.test\nbackend bad")
+    assert !valid_pattern("*.test")
+}
+
+test "strict JSON and duplicate protection" {
+    assert decode_routes(r#"{"version":1,"routes":[]}"#).is_some()
+    assert decode_routes(r#"{"version":1,"routes":[],"extra":true}"#).is_none()
+    assert decode_routes(r#"{"version":2,"routes":[]}"#).is_none()
+    assert decode_routes(r#"{"version":1,"version":1,"routes":[]}"#).is_none()
+    assert decode_routes(r#"{"version":1,"routes":[{"host":"example.test","address":"10.0.0.42","http_port":80,"https_port":443}]}"#).is_none()
+    let c = fixture()
+    assert valid_config(c)
+    c.routes.push(Route { host: "example.test", address: "10.0.0.45", http_port: 80, https_port: 443, enabled: true })
+    assert !valid_config(c)
+    assert render_preview(c).is_none()
+}
+
+test "preview binds test ports and exact routes precede wildcard" {
+    let c = fixture()
+    let p = render_preview(c) ?? ""
+    assert p.contains("bind 127.0.0.1:18080")
+    assert p.contains("bind 127.0.0.1:18443")
+    assert !p.contains("bind 0.0.0.0")
+    assert p.contains("use_backend reject_http if host_1")
+    assert p.contains("use_backend reject_tls if sni_1")
+    assert !p.contains("server upstream 10.0.0.43")
+    let h1 = p.find("use_backend reject_http if host_1")?
+    let h0 = p.find("use_backend http_0 if host_0")?
+    assert h1 < h0
+    let s1 = p.find("use_backend reject_tls if sni_1")?
+    let s0 = p.find("use_backend tls_0 if sni_0")?
+    assert s1 < s0
+    assert p.contains("default_backend reject_http")
+    assert p.contains("default_backend reject_tls")
+    assert p.contains("server upstream 10.0.0.44:443")
+}
+
+test "render is deterministic and rejects unsafe addresses" {
+    let c = fixture()
+    let p = render_preview(c) ?? ""
+    assert p != ""
+    assert (render_preview(c) ?? "") == p
+    c.routes.push(Route { host: "bad.example.test", address: "127.0.0.1", http_port: 80, https_port: 443, enabled: true })
+    assert render_preview(c).is_none()
+}
